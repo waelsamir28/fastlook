@@ -1,7 +1,7 @@
 {
   "name": "alg-fastlock",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "main": "electron/main.cjs",
   "author": "ALG",
@@ -11,6 +11,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "electron:dev": "electron .",
+    "test": "node --test",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win --config electron-builder.yml --publish never"
   },
@@ -18,11 +19,15 @@
     "@fontsource/cairo": "5.2.5",
     "@fontsource/jetbrains-mono": "5.2.5",
     "clsx": "2.1.1",
+    "electron-updater": "^6.8.11",
+    "fzstd": "^0.1.1",
     "libarchive.js": "^2.0.2",
     "lucide-react": "^1.90.0",
+    "mammoth": "^1.13.1",
     "react": "19.2.6",
     "react-dom": "19.2.6",
-    "tailwind-merge": "3.4.0"
+    "tailwind-merge": "3.4.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.1.17",

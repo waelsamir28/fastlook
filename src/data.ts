@@ -21,6 +21,12 @@ export interface FileInfo {
   modified: string; // ISO string
 }
 
+/** Structured Office preview produced by the main process (mammoth / SheetJS / OOXML). */
+export type OfficeData =
+  | { kind: "docx"; html: string }
+  | { kind: "xlsx"; sheets: { name: string; rows: string[][]; truncated?: boolean }[] }
+  | { kind: "pptx"; slides: { n: number; text: string }[] };
+
 /** The shape the viewers consume (a FileInfo enriched with whatever preview data we loaded). */
 export interface VFile {
   id: string;
@@ -33,6 +39,7 @@ export interface VFile {
   src?: string; // fastlock:// URL for image / pdf / video / audio
   text?: string; // raw text for code / text files
   archiveEntries?: { name: string; size: number }[];
+  office?: OfficeData;
   folderChildren?: FileInfo[];
 }
 
@@ -56,7 +63,7 @@ const DESIGN = ["PSD", "AI", "RAW", "CR2", "CR3", "NEF", "ARW", "EPS", "XD", "SK
 const PDF = ["PDF"];
 const VIDEO = ["MP4", "MOV", "WEBM", "MKV", "AVI", "WMV", "M4V", "FLV"];
 const AUDIO = ["MP3", "WAV", "OGG", "FLAC", "M4A", "AAC", "WMA", "OPUS"];
-const ARCHIVE = ["ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "TGZ", "XZ", "CAB", "ISO", "LZMA", "Z"];
+const ARCHIVE = ["ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "TGZ", "XZ", "CAB", "ISO", "LZMA", "Z", "ZST", "TZST"];
 const OFFICE = ["DOCX", "DOC", "XLSX", "XLS", "PPTX", "PPT", "ODT", "ODS", "ODP"];
 const CODE = [
   "CS", "PY", "JS", "TS", "TSX", "JSX", "JAVA", "C", "CPP", "H", "HPP", "GO", "RS", "PHP", "RB",

@@ -24,8 +24,20 @@ asarUnpack:
 win:
   target:
     - nsis
+    - portable
   icon: build/icon.ico
   artifactName: ${productName}-Setup-${version}.${ext}
+
+# Standalone portable build (runs without installation — item "نسخة Portable").
+portable:
+  artifactName: ${productName}-Portable-${version}.${ext}
+
+# GitHub Releases provider for the MANUAL in-app update check
+# (electron-updater reads latest.yml from the release).
+publish:
+  provider: github
+  owner: waelsamir28
+  repo: fastlook
 
 # Register ALG-FASTLOCK as a viewer for common file types so it shows up in
 # Windows "Open with" and can be set as the default handler.
@@ -42,7 +54,7 @@ fileAssociations:
   - ext: "mp3,wav,ogg,flac,m4a,aac,wma,opus"
     name: "ALG-FASTLOCK Audio"
     role: "Viewer"
-  - ext: "zip,7z,rar,tar,gz,bz2,tgz,xz"
+  - ext: "zip,7z,rar,tar,gz,bz2,tgz,xz,zst"
     name: "ALG-FASTLOCK Archive"
     role: "Viewer"
   - ext: "txt,csv,log,md,markdown,rtf,json,xml,yml,yaml,toml,ini,cfg,env,sql"

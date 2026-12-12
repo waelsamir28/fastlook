@@ -1,8 +1,11 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, globalShortcut, protocol } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, globalShortcut, protocol, Notification } = require("electron");
 const fs = require("fs");
 const path = require("path");
+const { execFile } = require("child_process");
+const archives = require("./archives.cjs");
+const office = require("./office.cjs");
 
 // Allow the renderer to load local files through a privileged custom scheme.
 protocol.registerSchemesAsPrivileged([
@@ -160,6 +163,7 @@ function buildTrayMenu() {
     label: "إظهار / إخفاء النافذة",
     click: () => toggleWindow(),
   });
+  template.push({ label: "فحص التحديثات...", click: () => runUpdateCheck() });
   template.push({ type: "separator" });
   template.push({ label: "خروج", click: () => app.quit() });
   return Menu.buildFromTemplate(template);
@@ -304,65 +308,172 @@ ipcMain.handle("fs:readDir", (_e, p) => {
 });
 
 // ---------------------------------------------------------------------------
-// Archive listing (ZIP / 7z / RAR v4+v5 / TAR / GZ / BZ2 / XZ / CAB / ISO ...)
-// libarchive compiled to WebAssembly — runs offline, no external binaries.
+// Archive engine (ZIP / 7z / RAR / TAR / GZ / BZ2 / XZ / CAB / ISO / ZST ...)
+// — see electron/archives.cjs (libarchive WASM + fzstd, fully offline).
 // ---------------------------------------------------------------------------
-let archiveLibPromise = null;
-function getArchiveLib() {
-  if (!archiveLibPromise) {
-    archiveLibPromise = (async () => {
-      const { pathToFileURL } = require("url");
-      // Load the ESM entry from a REAL file: inside the packaged app the
-      // package normally lives in app.asar, but worker_threads + WASM must
-      // load from the unpacked area (electron-builder asarUnpack keeps it
-      // there). In dev the app path is the plain project root.
-      let entry = path.join(
-        app.getAppPath().replace(/app\.asar([\\/])/, "app.asar.unpacked$1"),
-        "node_modules",
-        "libarchive.js",
-        "dist",
-        "libarchive-node.mjs"
-      );
-      if (!fs.existsSync(entry)) entry = require.resolve("libarchive.js/dist/libarchive-node.mjs");
-      const { Archive } = await import(pathToFileURL(entry).href);
-      // The library's default worker path is built from URL.pathname, which
-      // breaks on Windows drive letters ("/C:/...") and on paths containing
-      // spaces (percent-encoded). Re-point it at a real absolute path while
-      // reusing the library's own worker-thread client adapter.
-      try {
-        const { Worker } = require("worker_threads");
-        const distDir = path.dirname(entry);
-        const opts = Archive._options;
-        if (opts && typeof opts.createClient === "function") {
-          Archive.init({
-            getWorker: () => new Worker(path.join(distDir, "worker-bundle-node.mjs")),
-            createClient: opts.createClient,
-          });
-        }
-      } catch {
-        /* fall back to the library's default worker resolution */
-      }
-      return Archive;
-    })();
-  }
-  return archiveLibPromise;
-}
+ipcMain.handle("fs:archiveEntries", (_e, p) => archives.listArchiveEntries(p));
 
-ipcMain.handle("fs:archiveEntries", async (_e, p) => {
+ipcMain.handle("fs:extractArchiveEntry", (_e, p, entry) => archives.extractArchiveEntry(p, entry));
+
+ipcMain.handle("fs:extractArchiveEntries", async (_e, p, names) => {
+  const opts = { properties: ["openDirectory", "createDirectory"], title: "اختر مجلد الاستخراج" };
+  const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
+  if (r.canceled || !r.filePaths.length) return { canceled: true };
+  const res = await archives.extractArchiveEntries(p, names, r.filePaths[0]);
+  return { ...res, dest: r.filePaths[0] };
+});
+
+ipcMain.handle("fs:checkArchiveIntegrity", (_e, p) => archives.checkArchiveIntegrity(p));
+
+ipcMain.handle("fs:saveText", async (_e, defaultName, content) => {
+  const opts = {
+    defaultPath: defaultName,
+    filters: [{ name: "قائمة", extensions: ["csv", "txt"] }],
+  };
+  const r = mainWindow ? await dialog.showSaveDialog(mainWindow, opts) : await dialog.showSaveDialog(opts);
+  if (r.canceled || !r.filePath) return null;
+  fs.writeFileSync(r.filePath, content, "utf-8");
+  return r.filePath;
+});
+
+// ---------------------------------------------------------------------------
+// Office preview (DOCX via mammoth, XLSX via SheetJS, PPTX via OOXML text).
+// ---------------------------------------------------------------------------
+ipcMain.handle("office:parse", (_e, p) => office.parseOffice(p));
+
+// ---------------------------------------------------------------------------
+// Native Windows toast notification.
+// ---------------------------------------------------------------------------
+ipcMain.handle("app:notify", (_e, title, body) => {
   try {
-    const Archive = await getArchiveLib();
-    const buf = await fs.promises.readFile(p);
-    const archive = await Archive.open(new File([buf], path.basename(p)));
-    try {
-      const entries = await archive.getFilesArray();
-      return entries.map((e) => ({ name: e.path + e.file.name, size: e.file.size || 0 }));
-    } finally {
-      await archive.close();
-    }
+    if (Notification.isSupported()) new Notification({ title: String(title), body: String(body), icon: ICON }).show();
   } catch {
-    return []; // corrupt / encrypted / unreadable -> renderer shows fallback
+    /* ignore */
+  }
+  return true;
+});
+
+// ---------------------------------------------------------------------------
+// Windows Explorer context menu ("معاينة بـ ALG-FASTLOCK") — per-user HKCU
+// registry keys, no admin rights required.
+// ---------------------------------------------------------------------------
+const CONTEXT_KEYS = [
+  "HKCU\\Software\\Classes\\*\\shell\\ALG-FASTLOCK",
+  "HKCU\\Software\\Classes\\Directory\\shell\\ALG-FASTLOCK",
+];
+function regExec(args) {
+  return new Promise((resolve) => {
+    try {
+      execFile("reg", args, { windowsHide: true }, (err) => resolve(!err));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+function contextCommand() {
+  const exe = app.isPackaged
+    ? `"${process.execPath}"`
+    : `"${process.execPath}" "${app.getAppPath()}"`;
+  return `${exe} "%1"`;
+}
+ipcMain.handle("context:set", async (_e, enable) => {
+  if (process.platform !== "win32") return { ok: false, error: "هذه الميزة خاصة بنظام ويندوز" };
+  const cmd = contextCommand();
+  let ok = true;
+  if (enable) {
+    for (const key of CONTEXT_KEYS) {
+      ok = (await regExec(["add", key, "/ve", "/d", "معاينة بـ ALG-FASTLOCK", "/f"])) && ok;
+      ok = (await regExec(["add", key, "/v", "Icon", "/d", process.execPath, "/f"])) && ok;
+      ok = (await regExec(["add", `${key}\\command`, "/ve", "/d", cmd, "/f"])) && ok;
+    }
+  } else {
+    for (const key of CONTEXT_KEYS) ok = (await regExec(["delete", key, "/f"])) && ok;
+  }
+  return { ok, enabled: !!enable };
+});
+ipcMain.handle("context:status", () => {
+  if (process.platform !== "win32") return Promise.resolve(false);
+  return regExec(["query", CONTEXT_KEYS[0]]);
+});
+
+// Open Windows "Default apps" settings (the safe way to restore defaults —
+// Windows protects the UserChoice registry hash, so Settings is the only
+// legitimate reset path).
+ipcMain.handle("shell:defaultApps", async () => {
+  try {
+    await shell.openExternal("ms-settings:defaultapps");
+    return true;
+  } catch {
+    return false;
   }
 });
+
+// ---------------------------------------------------------------------------
+// Optional update check — MANUAL only (never runs on its own, offline-safe).
+// ---------------------------------------------------------------------------
+let updater = null;
+function getUpdater() {
+  if (!updater) {
+    try {
+      updater = require("electron-updater").autoUpdater;
+      updater.autoDownload = false;
+      updater.autoInstallOnAppQuit = false;
+      updater.on("error", () => {});
+    } catch {
+      return null;
+    }
+  }
+  return updater;
+}
+function verGt(a, b) {
+  const pa = String(a).split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+}
+async function runUpdateCheck() {
+  if (!app.isPackaged) return { status: "dev" };
+  const u = getUpdater();
+  if (!u) return { status: "error", message: "updater unavailable" };
+  try {
+    const res = await u.checkForUpdates();
+    const info = res && res.updateInfo;
+    if (!info || !verGt(info.version, app.getVersion())) {
+      return { status: "latest", version: app.getVersion() };
+    }
+    const ask = await dialog.showMessageBox({
+      type: "question",
+      buttons: ["تنزيل التحديث", "لاحقاً"],
+      defaultId: 0,
+      cancelId: 1,
+      title: "تحديث جديد",
+      message: `يوجد إصدار جديد: ${info.version}`,
+      detail: `الإصدار الحالي: ${app.getVersion()}\nسيتم التنزيل الآن، ويمكنك إعادة التشغيل لاحقاً لتطبيقه.`,
+    });
+    if (ask.response !== 0) return { status: "later", version: info.version };
+    u.autoDownload = true;
+    await u.downloadUpdate();
+    const done = await dialog.showMessageBox({
+      type: "question",
+      buttons: ["إعادة التشغيل الآن", "لاحقاً"],
+      defaultId: 0,
+      cancelId: 1,
+      title: "التحديث جاهز",
+      message: `تم تنزيل الإصدار ${info.version}.`,
+      detail: "هل تريد إعادة التشغيل الآن لتطبيق التحديث؟",
+    });
+    if (done.response === 0) {
+      u.quitAndInstall();
+      return { status: "installing", version: info.version };
+    }
+    return { status: "downloaded", version: info.version };
+  } catch (e) {
+    return { status: "error", message: String((e && e.message) || e) };
+  }
+}
+ipcMain.handle("updates:check", () => runUpdateCheck());
 
 ipcMain.handle("shell:open", (_e, p) => shell.openPath(p));
 ipcMain.handle("shell:showItem", (_e, p) => shell.showItemInFolder(p));
