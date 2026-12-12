@@ -1,83 +1,87 @@
 "use strict";
 
-// ---------------------------------------------------------------------------
-// Office preview parsers (no Electron imports — unit-testable with Node).
-//   DOCX  -> HTML via mammoth
-//   XLSX  -> sheet rows via SheetJS
-//   PPTX  -> per-slide text extracted from the OOXML (via the archive engine)
-// Legacy .doc/.ppt/.od* are not parsed -> renderer falls back to
-// "open with the default program".
-// ---------------------------------------------------------------------------
-const path = require("path");
-
-function extOf(p) {
-  const m = /\.([^.\\/]+)$/.exec(p);
-  return m ? m[1].toUpperCase() : "";
+// Only document formatting and embedded raster images belong in the preview.
+// In particular, keep the *text* of links, but never make them navigable.
+function sanitizeDocument(html) {
+  const sanitize = require("sanitize-html");
+  return sanitize(html, {
+    allowedTags: [
+      "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "code",
+      "strong", "em", "b", "i", "u", "s", "del", "sub", "sup", "ul", "ol", "li", "img",
+      "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+    ],
+    allowedAttributes: { img: ["src", "alt"], th: ["rowspan", "colspan"], td: ["rowspan", "colspan"] },
+    allowedSchemes: ["data"],
+    exclusiveFilter: ({ tag, attribs }) => tag === "img" && !/^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i.test(attribs.src),
+  });
 }
 
 async function parseDocx(p) {
   const mammoth = require("mammoth");
-  const { value } = await mammoth.convertToHtml({ path: p });
-  return { kind: "docx", html: value };
+  const { value } = await mammoth.convertToHtml({ path: p }, {
+    includeEmbeddedStyleMap: false,
+    externalFileAccess: false,
+  });
+  return { kind: "docx", html: sanitizeDocument(value) };
 }
 
 async function parseXlsx(p) {
-  const XLSX = require("xlsx");
-  const wb = XLSX.readFile(p, { cellDates: true, dense: false });
+  const readExcelFile = require("read-excel-file/node");
+  const workbook = await readExcelFile(p, { trim: false });
   const MAX_ROWS = 5000;
   const MAX_COLS = 100;
-  const sheets = wb.SheetNames.slice(0, 30).map((name) => {
-    const ws = wb.Sheets[name];
-    const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false, blankrows: false });
-    const capped = rows.slice(0, MAX_ROWS).map((r) => r.slice(0, MAX_COLS).map((c) => String(c ?? "")));
-    return { name, rows: capped, truncated: rows.length > MAX_ROWS };
+  const sheets = workbook.slice(0, 30).map(({ sheet, data }) => {
+    const rows = [];
+    let truncated = false;
+    for (const row of data) {
+      if (!row?.some((cell) => cell != null && cell !== "")) continue;
+      if (rows.length === MAX_ROWS) {
+        truncated = true;
+        break;
+      }
+      if (row.length > MAX_COLS) truncated = true;
+      rows.push(row.slice(0, MAX_COLS).map((cell) => cell instanceof Date
+        ? cell.toISOString().replace(/T00:00:00\.000Z$/, "")
+        : String(cell ?? "")));
+    }
+    return { name: sheet, rows, truncated };
   });
   return { kind: "xlsx", sheets };
 }
 
-/** Extracts the visible text of each slide (a:t runs), slide by slide. */
+/** Extract the visible text of each slide (a:t runs), slide by slide. */
 async function parsePptx(p) {
-  const archives = require("./archives.cjs");
-  const listed = await archives.listArchiveEntries(p);
-  const slideNames = listed
-    .map((e) => e.name)
-    .filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n))
-    .sort((a, b) => {
-      const na = parseInt(/slide(\d+)/.exec(a)[1], 10);
-      const nb = parseInt(/slide(\d+)/.exec(b)[1], 10);
-      return na - nb;
-    });
-  const slides = [];
-  for (let i = 0; i < slideNames.length; i++) {
-    try {
-      const buf = await archives.readEntryBytes(p, slideNames[i]);
-      const xml = buf.toString("utf-8");
+  const { withArchive } = require("./archives.cjs");
+  return withArchive(p, async (entries, read) => {
+    const slideNames = [...entries.keys()]
+      .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+      .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+    if (!slideNames.length) return null;
+    const slides = [];
+    for (const name of slideNames) {
+      const xml = (await read(name)).toString("utf-8");
       const texts = [];
-      const re = /<a:t>([^<]*)<\/a:t>/g;
-      let m;
-      while ((m = re.exec(xml)) !== null) {
-        const t = m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+      for (const [, run] of xml.matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>/g)) {
+        const t = run.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'").replace(/&amp;/g, "&");
         if (t.trim()) texts.push(t);
       }
-      slides.push({ n: i + 1, text: texts.join("  •  ") });
-    } catch {
-      slides.push({ n: i + 1, text: "" });
+      slides.push({ n: slides.length + 1, text: texts.join("  •  ") });
     }
-  }
-  return { kind: "pptx", slides };
+    return { kind: "pptx", slides };
+  });
 }
 
-/** Returns a preview object, or null when this format isn't supported. */
+/** Unsupported or unreadable files use the renderer's fallback viewer. */
 async function parseOffice(p) {
-  const ext = extOf(p);
   try {
-    if (ext === "DOCX") return await parseDocx(p);
-    if (ext === "XLSX") return await parseXlsx(p);
-    if (ext === "PPTX") return await parsePptx(p);
+    if (/\.docx$/i.test(p)) return await parseDocx(p);
+    if (/\.xlsx$/i.test(p)) return await parseXlsx(p);
+    if (/\.pptx$/i.test(p)) return await parsePptx(p);
   } catch {
     return null;
   }
   return null;
 }
 
-module.exports = { parseOffice };
+module.exports = { parseOffice, sanitizeDocument };

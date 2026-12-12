@@ -5,7 +5,9 @@ import {
   Music, Film, Archive, Code2, Image as ImageIcon,
   Search, Download, ShieldCheck, Check, X, Eye, Plus, Minus, Sun, Moon, Wheat,
 } from "lucide-react";
-import { formatBytes, TYPE_LABEL, type FileType, type VFile } from "../data";
+import { formatBytes, typeLabel, type FileType, type VFile } from "../data";
+import { useApp } from "../settings";
+import type { MsgKey } from "../i18n";
 
 /* Shared glyph used by the file grid and folder browser. */
 export function FileGlyph({ type, ext, size = "md" }: { type: FileType; ext?: string; size?: "sm" | "md" | "lg" }) {
@@ -101,15 +103,16 @@ function highlightLine(line: string): React.ReactNode[] {
 
 /* ---------- Text / code viewer with reading mode (item 5) ---------- */
 type ReadTheme = "dark" | "light" | "sepia";
-const READ_THEMES: Record<ReadTheme, { bg: string; fg: string; num: string; label: string; icon: React.ReactNode }> = {
-  dark: { bg: "#1e1e2e", fg: "text-zinc-200", num: "text-zinc-600", label: "غامق", icon: <Moon className="w-3.5 h-3.5" /> },
-  light: { bg: "#f7f7f5", fg: "text-slate-800", num: "text-slate-400", label: "فاتح", icon: <Sun className="w-3.5 h-3.5" /> },
-  sepia: { bg: "#f4ead7", fg: "text-[#4a3f30]", num: "text-[#a89778]", label: "بيج", icon: <Wheat className="w-3.5 h-3.5" /> },
+const READ_THEMES: Record<ReadTheme, { bg: string; fg: string; num: string; labelKey: MsgKey; icon: React.ReactNode }> = {
+  dark: { bg: "#1e1e2e", fg: "text-zinc-200", num: "text-zinc-600", labelKey: "read.dark", icon: <Moon className="w-3.5 h-3.5" /> },
+  light: { bg: "#f7f7f5", fg: "text-slate-800", num: "text-slate-400", labelKey: "read.light", icon: <Sun className="w-3.5 h-3.5" /> },
+  sepia: { bg: "#f4ead7", fg: "text-[#4a3f30]", num: "text-[#a89778]", labelKey: "read.sepia", icon: <Wheat className="w-3.5 h-3.5" /> },
 };
 
 export function CodeViewer({
   file, fontSize, setFontSize,
 }: { file: VFile; fontSize: number; setFontSize: React.Dispatch<React.SetStateAction<number>> }) {
+  const { t } = useApp();
   const lines = (file.text || "").split("\n");
   const isCsv = file.ext === "CSV" || file.ext === "TSV";
   const isJson = file.ext === "JSON";
@@ -118,20 +121,20 @@ export function CodeViewer({
   const plain = theme !== "dark"; // reading mode renders plain text (no dark-palette highlight)
   return (
     <div className="h-full flex flex-col" style={{ background: th.bg }}>
-      <div className="flex items-center gap-2 px-4 py-2 bg-black/30 border-b border-white/10 shrink-0" dir="ltr">
+      <div className="flex items-center gap-2 px-4 py-2 bg-[var(--vbar)] border-b border-white/10 shrink-0" dir="ltr">
         <Code2 className="w-4 h-4 text-violet-400" />
-        <span className="text-xs text-zinc-300 mono">{file.ext || "TEXT"} • {lines.length} سطر • UTF-8</span>
-        <div className="ml-auto flex items-center gap-1.5">
+        <span className="text-xs text-zinc-300 mono">{t("code.meta", { ext: file.ext || "TEXT", n: lines.length })}</span>
+        <div className="me-auto flex items-center gap-1.5">
           {/* font size */}
-          <button onClick={() => setFontSize((s) => Math.max(9, s - 1))} title="تصغير الخط (Ctrl -)" className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><Minus className="w-3.5 h-3.5" /></button>
+          <button onClick={() => setFontSize((s) => Math.max(9, s - 1))} title={t("read.fontDown")} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><Minus className="w-3.5 h-3.5" /></button>
           <span className="text-[10px] text-zinc-400 w-7 text-center mono">{fontSize}</span>
-          <button onClick={() => setFontSize((s) => Math.min(30, s + 1))} title="تكبير الخط (Ctrl +)" className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><Plus className="w-3.5 h-3.5" /></button>
+          <button onClick={() => setFontSize((s) => Math.min(30, s + 1))} title={t("read.fontUp")} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><Plus className="w-3.5 h-3.5" /></button>
           <div className="w-px h-4 bg-white/15 mx-1" />
           {/* reading themes */}
           {(Object.keys(READ_THEMES) as ReadTheme[]).map((k) => (
             <button key={k} onClick={() => setTheme(k)}
               className={`flex items-center gap-1 text-[10px] px-2 py-1 rounded-lg border transition ${theme === k ? "bg-violet-500/30 border-violet-400/50 text-violet-200" : "bg-white/5 border-white/10 text-zinc-400 hover:bg-white/10"}`}>
-              {READ_THEMES[k].icon} {READ_THEMES[k].label}
+              {READ_THEMES[k].icon} {t(READ_THEMES[k].labelKey)}
             </button>
           ))}
         </div>
@@ -152,21 +155,22 @@ export function CodeViewer({
 
 /* ---------- Image Viewer (real local file via fastlock://) ---------- */
 export function ImageViewer({ file }: { file: VFile }) {
+  const { t } = useApp();
   const [zoom, setZoom] = useState(100);
   const [fit, setFit] = useState(true);
   return (
-    <div className="h-full flex flex-col bg-[#111118]">
+    <div className="h-full flex flex-col bg-[var(--vbg)]">
       <div className="flex-1 overflow-hidden flex items-center justify-center relative p-4" style={{ backgroundImage: "radial-gradient(circle, rgba(255,255,255,.06) 1px, transparent 1px)", backgroundSize: "22px 22px" }}>
         {file.src && <img src={file.src} alt={file.name} className="max-h-full max-w-full rounded-lg shadow-2xl transition-all duration-300 object-contain" style={{ transform: `scale(${zoom / 100})`, width: fit ? "auto" : undefined }} />}
       </div>
-      <div className="flex items-center justify-center gap-2 py-2.5 bg-black/40 border-t border-white/10">
+      <div className="flex items-center justify-center gap-2 py-2.5 bg-[var(--vbar)] border-t border-white/10">
         <button onClick={() => setZoom((z) => Math.max(25, z - 25))} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><ZoomOut className="w-4 h-4" /></button>
         <span className="text-xs text-zinc-300 mono w-12 text-center">{zoom}%</span>
         <button onClick={() => setZoom((z) => Math.min(300, z + 25))} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><ZoomIn className="w-4 h-4" /></button>
         <div className="w-px h-5 bg-white/15 mx-2" />
-        <button onClick={() => { setZoom(100); setFit((f) => !f); }} className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"><Maximize2 className="w-3.5 h-3.5" /> {fit ? "ملاءمة" : "حقيقي"}</button>
+        <button onClick={() => { setZoom(100); setFit((f) => !f); }} className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"><Maximize2 className="w-3.5 h-3.5" /> {fit ? t("img.fit") : t("img.real")}</button>
         <button onClick={() => setZoom(100)} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><RotateCcw className="w-4 h-4" /></button>
-        <span className="text-[11px] text-zinc-500 mr-3 mono" dir="ltr">{file.size}</span>
+        <span className="text-[11px] text-zinc-500 ms-3 mono" dir="ltr">{file.size}</span>
       </div>
     </div>
   );
@@ -175,6 +179,7 @@ export function ImageViewer({ file }: { file: VFile }) {
 /* ---------- PDF Viewer — Chromium's built-in viewer has page navigation,
      zoom and text search (Ctrl+F); we add fullscreen (item 3). ---------- */
 export function PdfViewer({ file }: { file: VFile }) {
+  const { t } = useApp();
   const wrapRef = useRef<HTMLDivElement>(null);
   const [full, setFull] = useState(false);
   useEffect(() => {
@@ -191,9 +196,9 @@ export function PdfViewer({ file }: { file: VFile }) {
       <div className="flex items-center gap-2 px-4 py-2 bg-black/40 border-b border-white/10 text-xs text-zinc-300">
         <FileText className="w-4 h-4 text-red-400" />
         <span className="mono truncate" dir="ltr">{file.name}</span>
-        <span className="text-[10px] text-zinc-500 mx-2 hidden sm:inline">تنقّل الصفحات والبحث (Ctrl+F) من شريط PDF</span>
-        <button onClick={toggleFull} className="ml-auto flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px]">
-          <Maximize2 className="w-3.5 h-3.5" /> {full ? "خروج من ملء الشاشة" : "ملء الشاشة"}
+        <span className="text-[10px] text-zinc-500 mx-2 hidden sm:inline">{t("pdf.hint")}</span>
+        <button onClick={toggleFull} className="me-auto flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px]">
+          <Maximize2 className="w-3.5 h-3.5" /> {full ? t("pdf.exitFull") : t("pdf.full")}
         </button>
         <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-400/30">PDF</span>
       </div>
@@ -206,11 +211,11 @@ export function PdfViewer({ file }: { file: VFile }) {
 export function MediaViewer({ file }: { file: VFile }) {
   const isAudio = file.type === "audio";
   return (
-    <div className={`h-full flex flex-col ${isAudio ? "bg-gradient-to-b from-[#1a1a2e] to-[#0b0b14]" : "bg-black"}`}>
-      <div className="flex items-center gap-2 px-4 py-2 bg-black/40 border-b border-white/10 text-xs text-zinc-300">
+    <div className={`h-full flex flex-col ${isAudio ? "bg-[var(--vbg)]" : "bg-black"}`}>
+      <div className="flex items-center gap-2 px-4 py-2 bg-[var(--vbar)] border-b border-white/10 text-xs text-zinc-300">
         {isAudio ? <Music className="w-4 h-4 text-pink-400" /> : <Film className="w-4 h-4 text-violet-400" />}
         <span className="mono truncate" dir="ltr">{file.name}</span>
-        <span className="ml-auto px-2 py-0.5 rounded bg-white/10 text-zinc-300 border border-white/15">{file.ext}</span>
+        <span className="me-auto px-2 py-0.5 rounded bg-white/10 text-zinc-300 border border-white/15">{file.ext}</span>
       </div>
       {isAudio ? (
         <div className="flex-1 flex items-center justify-center p-6">
@@ -232,31 +237,32 @@ export function MediaViewer({ file }: { file: VFile }) {
 
 /* ---------- Office viewer (item 4): DOCX / XLSX / PPTX ---------- */
 export function OfficeViewer({ file }: { file: VFile }) {
+  const { t } = useApp();
   const o = file.office;
   const [sheetIdx, setSheetIdx] = useState(0);
   if (!o) return <FallbackViewer file={file} />;
-  const kindLabel = o.kind === "docx" ? "مستند Word" : o.kind === "xlsx" ? "جدول Excel" : "عرض تقديمي";
+  const kindLabel = o.kind === "docx" ? t("office.word") : o.kind === "xlsx" ? t("office.excel") : t("office.ppt");
   return (
-    <div className="h-full flex flex-col bg-[#14141c]">
-      <div className="flex items-center gap-2 px-4 py-2 bg-black/40 border-b border-white/10 text-xs text-zinc-300 shrink-0">
+    <div className="h-full flex flex-col bg-[var(--vbg)]">
+      <div className="flex items-center gap-2 px-4 py-2 bg-[var(--vbar)] border-b border-white/10 text-xs text-zinc-300 shrink-0">
         {o.kind === "xlsx" ? <FileSpreadsheet className="w-4 h-4 text-blue-400" /> : o.kind === "pptx" ? <Presentation className="w-4 h-4 text-orange-400" /> : <FileText className="w-4 h-4 text-blue-400" />}
         <span className="mono truncate" dir="ltr">{file.name}</span>
         <span className="text-[10px] text-zinc-500 mx-1">{kindLabel}</span>
-        <span className="ml-auto px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-400/30">{file.ext}</span>
+        <span className="me-auto px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-400/30">{file.ext}</span>
       </div>
 
       {o.kind === "docx" && (
         <div className="flex-1 overflow-auto p-6 bg-[#f7f7f5]">
-          <div className="max-w-3xl mx-auto bg-white shadow-xl rounded-lg p-10 min-h-full docx-preview text-slate-800" dangerouslySetInnerHTML={{ __html: o.html }} />
+          <div className="max-w-3xl mx-auto paper shadow-xl rounded-lg p-10 min-h-full docx-preview text-slate-800" dangerouslySetInnerHTML={{ __html: o.html }} />
         </div>
       )}
 
       {o.kind === "xlsx" && (
-        <div className="flex-1 overflow-auto bg-white" dir="ltr">
+        <div className="flex-1 overflow-auto paper" dir="ltr">
           <div className="sticky top-0 z-10 flex items-center gap-1 px-3 py-1.5 bg-slate-100 border-b border-slate-200">
             {o.sheets.map((s, i) => (
               <button key={s.name} onClick={() => setSheetIdx(i)}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${sheetIdx === i ? "bg-blue-600 text-white shadow" : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200"}`}>
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${sheetIdx === i ? "bg-blue-600 text-white shadow" : "paper text-slate-600 hover:bg-slate-200 border border-slate-200"}`}>
                 {s.name}
               </button>
             ))}
@@ -277,17 +283,17 @@ export function OfficeViewer({ file }: { file: VFile }) {
             </table>
           )}
           {o.sheets[sheetIdx]?.truncated && (
-            <p className="text-slate-400 text-[11px] p-3">… تم اقتطاع العرض بعد 5000 صف</p>
+            <p className="text-slate-400 text-[11px] p-3">{t("office.truncated")}</p>
           )}
         </div>
       )}
 
       {o.kind === "pptx" && (
         <div className="flex-1 overflow-auto p-6 space-y-4">
-          {o.slides.length === 0 && <p className="text-zinc-500 text-sm text-center mt-8">لا يوجد نص في هذا العرض.</p>}
+          {o.slides.length === 0 && <p className="text-zinc-500 text-sm text-center mt-8">{t("ppt.noText")}</p>}
           {o.slides.map((s) => (
             <div key={s.n} className="bg-white/[.04] border border-white/10 rounded-2xl p-5">
-              <p className="text-[11px] font-black text-orange-400 mb-2">شريحة {s.n}</p>
+              <p className="text-[11px] font-black text-orange-400 mb-2">{t("ppt.slide", { n: s.n })}</p>
               <p className="text-zinc-200 text-sm leading-7 whitespace-pre-wrap">{s.text || "—"}</p>
             </div>
           ))}
@@ -308,6 +314,7 @@ export function ArchiveViewer({
   toast: (m: string) => void;
   notify: (t: string, b: string) => void;
 }) {
+  const { t } = useApp();
   const entries = file.archiveEntries || [];
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -321,10 +328,10 @@ export function ArchiveViewer({
 
   if (entries.length === 0) {
     return (
-      <div className="h-full flex flex-col items-center justify-center bg-[#1c1c26] p-8 text-center">
+      <div className="h-full flex flex-col items-center justify-center bg-[var(--vbg)] p-8 text-center">
         <div className="w-20 h-20 rounded-2xl bg-yellow-500/20 border border-yellow-400/30 flex items-center justify-center"><Archive className="w-10 h-10 text-yellow-400" /></div>
         <p className="text-white font-bold mt-5" dir="ltr">{file.name}</p>
-        <p className="text-zinc-400 text-sm mt-2 max-w-sm">تعذّرت قراءة محتويات هذا الأرشيف (قد يكون تالفاً أو مشفراً). استخدم «فتح بالبرنامج الافتراضي» لاستخراجه.</p>
+        <p className="text-zinc-400 text-sm mt-2 max-w-sm">{t("arch.unreadable")}</p>
       </div>
     );
   }
@@ -344,11 +351,13 @@ export function ArchiveViewer({
     try {
       const r = await fl().checkArchiveIntegrity(file.id);
       setCheck(r);
-      if (r.failed.length === 0) toast(`فحص سلامة: كل العناصر سليمة (${r.ok}/${r.total})`);
-      else toast(`فشل فحص ${r.failed.length} من ${r.total} عنصر`);
-      notify("فحص سلامة الأرشيف", r.failed.length === 0 ? `${file.name} — سليم (${r.ok} عنصر)` : `${file.name} — ${r.failed.length} عنصر تالف`);
+      if (r.failed.length === 0) toast(t("arch.checkToastOk", { ok: r.ok, total: r.total }));
+      else toast(t("arch.checkToastFail", { n: r.failed.length, total: r.total }));
+      notify(t("arch.checkTitle"), r.failed.length === 0
+        ? t("arch.checkBodyOk", { name: file.name, n: r.ok })
+        : t("arch.checkBodyFail", { name: file.name, n: r.failed.length }));
     } catch (e: any) {
-      toast("تعذّر الفحص: " + (e?.message || e));
+      toast(t("arch.checkFail", { msg: e?.message || e }));
     } finally {
       setChecking(false);
     }
@@ -358,9 +367,9 @@ export function ArchiveViewer({
     try {
       const csv = "\uFEFF" + ["المسار,الحجم (بايت)", ...entries.map((e) => `"${e.name.replace(/"/g, '""')}",${e.size}`)].join("\r\n");
       const saved = await fl().saveText(file.name.replace(/\.[^.]+$/, "") + "-contents.csv", csv);
-      if (saved) toast("تم حفظ قائمة المحتويات");
+      if (saved) toast(t("arch.csvSaved"));
     } catch (e: any) {
-      toast("تعذّر الحفظ: " + (e?.message || e));
+      toast(t("arch.csvFail", { msg: e?.message || e }));
     }
   };
 
@@ -370,12 +379,12 @@ export function ArchiveViewer({
     try {
       const r = await fl().extractArchiveEntries(file.id, [...sel]);
       if (r.canceled) return;
-      const msg = `تم استخراج ${r.done} عنصر` + (r.failed?.length ? ` — فشل ${r.failed.length}` : "");
-      toast(msg + (r.dest ? ` إلى ${r.dest}` : ""));
-      notify("استخراج مكتمل", `${file.name} — ${msg}`);
+      const msg = t("arch.extracted", { n: r.done }) + (r.failed?.length ? t("arch.extractFailedPart", { n: r.failed.length }) : "");
+      toast(msg + (r.dest ? t("arch.extractDest", { dest: r.dest }) : ""));
+      notify(t("arch.extractTitle"), `${file.name} — ${msg}`);
       setSel(new Set());
     } catch (e: any) {
-      toast("تعذّر الاستخراج: " + (e?.message || e));
+      toast(t("arch.extractFail", { msg: e?.message || e }));
     } finally {
       setBusy(false);
     }
@@ -389,32 +398,32 @@ export function ArchiveViewer({
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#1c1c26]">
+    <div className="h-full flex flex-col bg-[var(--vbg)]">
       {/* header + toolbar */}
       <div className="shrink-0 border-b border-white/10 p-3 space-y-2.5">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-yellow-500/20 border border-yellow-400/30 flex items-center justify-center"><Archive className="w-5 h-5 text-yellow-400" /></div>
           <div className="min-w-0">
             <p className="text-white font-bold text-sm truncate" dir="ltr">{file.name}</p>
-            <p className="text-zinc-500 text-xs">{entries.length} عنصر • {file.size}</p>
+            <p className="text-zinc-500 text-xs">{t("arch.entries", { n: entries.length })} • {file.size}</p>
           </div>
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="me-auto flex items-center gap-1.5">
             <button onClick={runCheck} disabled={checking} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-300 text-[11px] font-bold transition disabled:opacity-50">
-              <ShieldCheck className="w-3.5 h-3.5" /> {checking ? "جارٍ الفحص..." : "فحص السلامة"}
+              <ShieldCheck className="w-3.5 h-3.5" /> {checking ? t("arch.checking") : t("arch.check")}
             </button>
             <button onClick={exportList} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-zinc-200 text-[11px] font-semibold transition">
-              <Download className="w-3.5 h-3.5" /> تصدير CSV
+              <Download className="w-3.5 h-3.5" /> {t("arch.exportCsv")}
             </button>
             <button onClick={extractSelected} disabled={!sel.size || busy}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold transition disabled:opacity-40 disabled:cursor-not-allowed">
-              <Download className="w-3.5 h-3.5" /> {busy ? "جارٍ..." : `استخراج المحدد${sel.size ? ` (${sel.size})` : ""}`}
+              <Download className="w-3.5 h-3.5" /> {busy ? t("arch.extracting") : `${t("arch.extract")}${sel.size ? ` (${sel.size})` : ""}`}
             </button>
           </div>
         </div>
 
         <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5">
           <Search className="w-3.5 h-3.5 text-zinc-500" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ابحث داخل الأرشيف..."
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("arch.search")}
             className="bg-transparent outline-none text-xs text-white placeholder:text-zinc-600 w-full" />
           {q && <button onClick={() => setQ("")} className="text-zinc-500 hover:text-white"><X className="w-3.5 h-3.5" /></button>}
         </div>
@@ -424,9 +433,9 @@ export function ArchiveViewer({
             <div className="flex items-center gap-2 font-bold">
               {check.failed.length === 0 ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
               {check.failed.length === 0
-                ? `الأرشيف سليم — تم التحقق من ${check.ok} ملف${check.skipped ? ` (تخطّي ${check.skipped} كبير)` : ""}`
-                : `${check.failed.length} عنصر فشل فحصه من ${check.total}`}
-              <button onClick={() => setCheck(null)} className="mr-auto text-current opacity-60 hover:opacity-100"><X className="w-3.5 h-3.5" /></button>
+                ? t("arch.ok", { n: check.ok }) + (check.skipped ? t("arch.okSkipped", { n: check.skipped }) : "")
+                : t("arch.failCount", { n: check.failed.length, total: check.total })}
+              <button onClick={() => setCheck(null)} className="me-auto text-current opacity-60 hover:opacity-100"><X className="w-3.5 h-3.5" /></button>
             </div>
             {check.failed.slice(0, 4).map((f) => (
               <p key={f.name} className="truncate mono mt-0.5 opacity-80" dir="ltr">{f.name} — {f.error}</p>
@@ -440,7 +449,7 @@ export function ArchiveViewer({
         items={visible}
         rowH={36}
         className="flex-1 overflow-auto py-1"
-        emptyText="لا عناصر مطابقة للبحث"
+        emptyText={t("arch.noMatch")}
         renderRow={(e) => {
           const isDir = e.name.endsWith("/");
           const name = e.name.replace(/\/$/, "");
@@ -452,7 +461,7 @@ export function ArchiveViewer({
               onClick={() => canPreview && onPreviewEntry(e.name)}>
               <button onClick={(ev) => { ev.stopPropagation(); toggleSel(e.name); }}
                 className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${checked ? "bg-violet-600 border-violet-500" : "border-zinc-600 hover:border-zinc-400"}`}
-                title="تحديد للاستخراج">
+                title={t("arch.selectTip")}>
                 {checked && <Check className="w-3 h-3 text-white" />}
               </button>
               {isDir ? <Folder className="w-4 h-4 text-yellow-400 shrink-0" /> : <File className="w-4 h-4 text-zinc-500 shrink-0" />}
@@ -464,9 +473,9 @@ export function ArchiveViewer({
         }}
       />
       <div className="shrink-0 px-4 py-1.5 bg-white/5 border-t border-white/10 text-[11px] text-zinc-500 flex items-center gap-3">
-        <span>{visible.length} عنصر معروض{q ? ` من ${entries.length}` : ""}</span>
-        {sel.size > 0 && <span className="text-violet-300">{sel.size} محدَّد</span>}
-        <span className="mr-auto text-zinc-600">اضغط العنصر لمعاينته فوراً</span>
+        <span>{q ? t("arch.shownOf", { n: visible.length, total: entries.length }) : t("arch.shown", { n: visible.length })}</span>
+        {sel.size > 0 && <span className="text-violet-300">{t("arch.selected", { n: sel.size })}</span>}
+        <span className="me-auto text-zinc-600">{t("arch.hint")}</span>
       </div>
     </div>
   );
@@ -479,12 +488,13 @@ function fl() {
 
 /* ---------- Fallback (design / unknown / unsupported office) ---------- */
 export function FallbackViewer({ file }: { file: VFile }) {
+  const { s, t } = useApp();
   return (
-    <div className="h-full flex flex-col items-center justify-center bg-gradient-to-b from-[#23232f] to-[#16161f] p-8 text-center">
+    <div className="h-full flex flex-col items-center justify-center bg-[var(--vbg)] p-8 text-center">
       <div className="w-24 h-24 rounded-3xl bg-white/5 border border-white/10 flex items-center justify-center"><FileGlyph type={file.type} ext={file.ext} size="lg" /></div>
       <p className="text-white font-black text-xl mt-5" dir="ltr">{file.name}</p>
-      <p className="text-zinc-400 text-sm mt-1">{TYPE_LABEL[file.type]} • {file.size}</p>
-      <p className="text-zinc-500 text-xs mt-4 max-w-sm">لا تتوفر معاينة مدمجة لهذا النوع. استخدم زر «فتح بالبرنامج الافتراضي» لفتحه في تطبيقه الأصلي.</p>
+      <p className="text-zinc-400 text-sm mt-1">{typeLabel(file.type, s.lang)} • {file.size}</p>
+      <p className="text-zinc-500 text-xs mt-4 max-w-sm">{t("fb.noPreview")}</p>
     </div>
   );
 }

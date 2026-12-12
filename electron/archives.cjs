@@ -1,250 +1,181 @@
 "use strict";
 
-// ---------------------------------------------------------------------------
-// Archive engine (no Electron imports — unit-testable with plain Node).
-// ZIP / 7z / RAR v4+v5 / TAR / GZ / BZ2 / XZ / CAB / ISO via libarchive WASM,
-// plus ZST / TAR.ZST via fzstd pre-decompression. Runs fully offline.
-// ---------------------------------------------------------------------------
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
+// Archive operations are shared by the Electron app, the Office parser and node:test.
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { promisify } = require("node:util");
+const zlib = require("node:zlib");
+const { Worker } = require("node:worker_threads");
+const Comlink = require("comlink");
+const nodeEndpoint = require("comlink/dist/umd/node-adapter.js");
 
-const MAX_ENTRY = 800 * 1024 * 1024; // 800 MB per-entry safety cap (in-memory)
+// The WASM reader holds a copy of the input and extracts a whole entry in memory.
+const MAX_BYTES = 800 * 1024 * 1024;
+const previewFiles = new Set();
 
-let libPromise = null;
-function getArchiveLib() {
-  if (!libPromise) {
-    libPromise = (async () => {
-      const { pathToFileURL } = require("url");
-      // Load the ESM entry from a REAL file: inside the packaged app the
-      // package normally lives in app.asar, but worker_threads + WASM must
-      // load from the unpacked area (electron-builder asarUnpack keeps it
-      // there). In dev the app path is the plain project root.
-      const appRoot = typeof process.env.FASTLOCK_APP_ROOT === "string" && process.env.FASTLOCK_APP_ROOT
-        ? process.env.FASTLOCK_APP_ROOT
-        : path.join(__dirname, "..");
-      let entry = path.join(
-        appRoot.replace(/app\.asar([\\/])/, "app.asar.unpacked$1"),
-        "node_modules",
-        "libarchive.js",
-        "dist",
-        "libarchive-node.mjs"
-      );
-      if (!fs.existsSync(entry)) entry = require.resolve("libarchive.js/dist/libarchive-node.mjs");
-      const { Archive } = await import(pathToFileURL(entry).href);
-      // The library's default worker path is built from URL.pathname, which
-      // breaks on Windows drive letters ("/C:/...") and on paths containing
-      // spaces (percent-encoded). Re-point it at a real absolute path while
-      // reusing the library's own worker-thread client adapter.
-      try {
-        const { Worker } = require("worker_threads");
-        const distDir = path.dirname(entry);
-        const opts = Archive._options;
-        if (opts && typeof opts.createClient === "function") {
-          Archive.init({
-            getWorker: () => new Worker(path.join(distDir, "worker-bundle-node.mjs")),
-            createClient: opts.createClient,
-          });
-        }
-      } catch {
-        /* fall back to the library's default worker resolution */
-      }
-      return Archive;
-    })();
+async function withReader(bytes, use) {
+  // Resolve the *complete* path before replacing app.asar: the app root itself
+  // ends in app.asar. Worker threads and WASM need a physical, unescaped path.
+  const script = require.resolve("libarchive.js/dist/worker-bundle-node.mjs")
+    .replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
+  const worker = new Worker(script);
+  const failure = new Promise((_, reject) => {
+    worker.once("error", reject);
+    worker.once("exit", () => reject(new Error("توقف محرك الأرشيف")));
+  });
+  async function run() {
+    // Use libarchive.js's flat worker interface. getFilesArray() builds a
+    // JS object tree keyed by untrusted filenames and loses some paths.
+    const Client = Comlink.wrap(nodeEndpoint(worker));
+    const ready = Promise.withResolvers();
+    const client = await new Client(Comlink.proxy(ready.resolve));
+    await ready.promise;
+    const opened = Promise.withResolvers();
+    await client.open(new Blob([bytes]), Comlink.proxy(opened.resolve));
+    await opened.promise;
+    const entries = new Map();
+    for (const entry of await client.listFiles()) {
+      if (entry.type === "FILE" && !entries.has(entry.path)) entries.set(entry.path, entry.size);
+    }
+    const read = async (name) => {
+      const size = entries.get(name);
+      if (size === undefined) throw new Error("العنصر غير موجود في الأرشيف");
+      if (!Number.isSafeInteger(size) || size < 0 || size > MAX_BYTES) throw new Error("حجم العنصر غير مدعوم");
+      const entry = await client.extractSingleFile(name);
+      if (!entry?.fileData || entry.fileData.length !== size) throw new Error("تعذّر قراءة العنصر كاملاً");
+      return Buffer.from(entry.fileData.buffer, entry.fileData.byteOffset, entry.fileData.byteLength);
+    };
+    return use(entries, read);
   }
-  return libPromise;
-}
-
-function extOf(p) {
-  const m = /\.([^.\\/]+)$/.exec(p);
-  return m ? m[1].toUpperCase() : "";
-}
-
-/** Reads the archive, transparently decompressing .zst (incl. .tar.zst). */
-async function readSource(p) {
-  const ext = extOf(p);
-  if (ext === "ZST" || ext === "TZST") {
-    const { decompress } = require("fzstd");
-    const raw = fs.readFileSync(p);
-    const out = decompress(raw);
-    return { buf: Buffer.from(out), zstSingle: path.basename(p).replace(/\.zst$/i, "") };
-  }
-  return { buf: fs.readFileSync(p), zstSingle: null };
-}
-
-/**
- * Opens a file as an archive. Returns { archive, zstSingle } where zstSingle
- * is set when a bare .zst file turned out to be a compressed non-archive
- * (handled as a single pseudo-entry).
- */
-async function openArchive(p) {
-  const Archive = await getArchiveLib();
-  const { buf, zstSingle } = await readSource(p);
   try {
-    const archive = await Archive.open(new File([buf], path.basename(p)));
-    // NOTE: libarchive resolves even for unrecognized data — callers must
-    // treat "opened but zero entries + zstSingle" as a bare .zst payload.
-    return { archive, zstSingle, size: buf.length };
-  } catch (err) {
-    if (zstSingle) return { archive: null, zstSingle, size: buf.length };
-    throw err;
+    return await Promise.race([run(), failure]);
+  } finally {
+    await worker.terminate();
   }
 }
 
-/** List entries: [{ name, size }]. Returns [] when unreadable. */
+/** Open once per operation; this also avoids reloading a PPTX for every slide. */
+async function withArchive(p, use) {
+  const info = await fs.promises.stat(p);
+  if (!info.isFile() || info.size > MAX_BYTES) throw new Error("حجم الأرشيف غير مدعوم");
+  let bytes = await fs.promises.readFile(p);
+  if (/\.(?:zst|tzst|gz)$/i.test(p)) {
+    const decompress = /\.gz$/i.test(p) ? zlib.gunzip : zlib.zstdDecompress;
+    bytes = await promisify(decompress)(bytes, { maxOutputLength: MAX_BYTES });
+    const tar = /\.(?:tar\.(?:zst|gz)|tzst)$/i.test(p) || bytes.toString("ascii", 257, 262) === "ustar";
+    if (!tar) {
+      const name = path.basename(p).replace(/\.(?:zst|gz)$/i, "") || "file";
+      return use(new Map([[name, bytes.length]]), async (key) => {
+        if (key !== name) throw new Error("العنصر غير موجود في الأرشيف");
+        return bytes;
+      }, true);
+    }
+  }
+  return withReader(bytes, use);
+}
+
 async function listArchiveEntries(p) {
   try {
-    const { archive, zstSingle, size } = await openArchive(p);
-    if (!archive) return [{ name: zstSingle, size: size || 0 }];
-    try {
-      const entries = await archive.getFilesArray();
-      if (entries.length === 0 && zstSingle) return [{ name: zstSingle, size: size || 0 }];
-      return entries.map((e) => ({ name: e.path + e.file.name, size: e.file.size || 0 }));
-    } finally {
-      await archive.close();
-    }
+    return await withArchive(p, (entries) => Array.from(entries, ([name, size]) => ({ name, size })));
   } catch {
     return [];
   }
 }
 
-function safeBase(name) {
-  const base = path.basename(name.replace(/\\/g, "/"));
-  return base.replace(/[<>:"|?*\x00-\x1f]/g, "_") || "file";
+function readEntryBytes(p, entryName) {
+  return withArchive(p, (_, read) => read(entryName));
 }
 
-/** Extracts ONE entry to a temp preview dir; returns the written path. */
+function safeParts(name) {
+  // Reject absolute paths, parent references, Windows devices, ADS and names
+  // Windows silently normalizes. Never reinterpret a bad path as another file.
+  const parts = name.split(/[\\/]/).filter((part) => part !== ".");
+  if (!parts.length || parts.some((part) => !part || /[<>:"|?*\x00-\x1f]|[. ]$/.test(part) ||
+      /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) {
+    throw new Error("مسار غير صالح داخل الأرشيف");
+  }
+  return parts;
+}
+
+/** Never share a preview path between different archives, even for identical names. */
 async function extractArchiveEntry(p, entryName) {
-  const { archive, zstSingle } = await openArchive(p);
-  const writeZstSingle = async () => {
-    const dest = path.join(os.tmpdir(), "fastlock-preview", safeBase(zstSingle));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, (await readSource(p)).buf);
-    return dest;
-  };
-  if (!archive) {
-    if (entryName === zstSingle) return writeZstSingle();
-    throw new Error("العنصر غير موجود في الأرشيف");
-  }
-  try {
-    const entries = await archive.getFilesArray();
-    if (entries.length === 0 && zstSingle && entryName === zstSingle) return writeZstSingle();
-    const target = entries.find((e) => e.path + e.file.name === entryName);
-    if (!target) throw new Error("العنصر غير موجود في الأرشيف");
-    const file = await target.file.extract();
-    const bytes = Buffer.from(await file.arrayBuffer());
-    const dest = path.join(os.tmpdir(), "fastlock-preview", safeBase(entryName));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, bytes);
-    return dest;
-  } finally {
-    await archive.close();
-  }
+  const base = safeParts(entryName).at(-1);
+  const bytes = await readEntryBytes(p, entryName);
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "fastlock-preview-"));
+  const dest = path.join(dir, base);
+  previewFiles.add(dest);
+  await fs.promises.writeFile(dest, bytes, { flag: "wx" });
+  return dest;
 }
 
-/** Extracts several entries into destDir; returns { done, failed:[names] }. */
+function clearPreviews() {
+  for (const dest of previewFiles) {
+    try {
+      fs.rmSync(dest, { force: true });
+      // Do not recursively remove other files the user may have saved here.
+      fs.rmdirSync(path.dirname(dest));
+    } catch { /* The file may still be in use by another app. */ }
+  }
+  previewFiles.clear();
+}
+
 async function extractArchiveEntries(p, entryNames, destDir) {
-  const { archive, zstSingle, size } = await openArchive(p);
-  const failed = [];
-  let done = 0;
-  if (!archive) {
+  return withArchive(p, async (_, read) => {
+    const failed = [];
+    let done = 0;
     for (const name of entryNames) {
       try {
-        if (name !== zstSingle) throw new Error("missing");
-        fs.writeFileSync(path.join(destDir, safeBase(name)), (await readSource(p)).buf);
+        const parts = safeParts(name);
+        const base = parts.pop();
+        const bytes = await read(name);
+        let dir = destDir;
+        for (const part of parts) {
+          dir = path.join(dir, part);
+          try {
+            await fs.promises.mkdir(dir);
+          } catch (e) {
+            // lstat rejects existing symlinks and Windows junctions.
+            if (e.code !== "EEXIST" || !(await fs.promises.lstat(dir)).isDirectory()) throw e;
+          }
+        }
+        await fs.promises.writeFile(path.join(dir, base), bytes, { flag: "wx" });
         done++;
       } catch {
         failed.push(name);
       }
     }
     return { done, failed };
-  }
-  try {
-    const entries = await archive.getFilesArray();
-    const isZstSingle = entries.length === 0 && !!zstSingle;
-    for (const name of entryNames) {
-      try {
-        if (isZstSingle) {
-          if (name !== zstSingle) throw new Error("missing");
-          fs.writeFileSync(path.join(destDir, safeBase(name)), (await readSource(p)).buf);
-          done++;
-          continue;
-        }
-        const target = entries.find((e) => e.path + e.file.name === name);
-        if (!target) throw new Error("missing");
-        const file = await target.file.extract();
-        const bytes = Buffer.from(await file.arrayBuffer());
-        fs.writeFileSync(path.join(destDir, safeBase(name)), bytes);
-        done++;
-      } catch {
-        failed.push(name);
-      }
-    }
-  } finally {
-    await archive.close();
-  }
-  return { done, failed };
+  });
 }
 
-/**
- * Deep integrity check: extracts every entry (CRC is verified by libarchive).
- * Returns { total, ok, failed:[{name,error}], skipped }.
- */
 async function checkArchiveIntegrity(p) {
-  const { archive, zstSingle, size } = await openArchive(p);
-  if (!archive) {
-    // Bare .zst: decompression itself already validated the frame checksum.
-    return { total: 1, ok: 1, failed: [], skipped: 0, single: true };
-  }
-  const result = { total: 0, ok: 0, failed: [], skipped: 0 };
-  try {
-    const entries = await archive.getFilesArray();
-    if (entries.length === 0) {
-      if (zstSingle) return { total: 1, ok: 1, failed: [], skipped: 0, single: true };
-      // Opened but nothing readable inside -> treat as unreadable.
-      return { total: 0, ok: 0, failed: [{ name: "-", error: "تعذّرت قراءة محتويات الأرشيف" }], skipped: 0 };
-    }
-    for (const e of entries) {
-      const name = e.path + e.file.name;
-      if (name.endsWith("/")) continue; // directories — nothing to verify
-      result.total++;
-      const sz = e.file.size || 0;
-      if (sz > MAX_ENTRY) {
+  return withArchive(p, async (entries, read, single) => {
+    const result = { total: entries.size, ok: 0, failed: [], skipped: 0 };
+    if (single) result.single = true;
+    if (!entries.size) result.failed.push({ name: "-", error: "تعذّرت قراءة محتويات الأرشيف" });
+    for (const [name, size] of entries) {
+      if (size > MAX_BYTES) {
         result.skipped++;
         continue;
       }
       try {
-        await e.file.extract(); // throws on CRC mismatch / encryption
+        await read(name);
         result.ok++;
       } catch (err) {
-        result.failed.push({ name, error: String((err && err.message) || err).slice(0, 120) });
+        result.failed.push({ name, error: String(err.message || err).slice(0, 120) });
       }
     }
-  } finally {
-    await archive.close();
-  }
-  return result;
-}
-
-/** Reads one entry's raw bytes (used by the PPTX outline reader). */
-async function readEntryBytes(p, entryName) {
-  const { archive } = await openArchive(p);
-  if (!archive) throw new Error("not an archive");
-  try {
-    const entries = await archive.getFilesArray();
-    const target = entries.find((e) => e.path + e.file.name === entryName);
-    if (!target) throw new Error("missing entry");
-    const file = await target.file.extract();
-    return Buffer.from(await file.arrayBuffer());
-  } finally {
-    await archive.close();
-  }
+    return result;
+  });
 }
 
 module.exports = {
+  withArchive,
   listArchiveEntries,
   extractArchiveEntry,
   extractArchiveEntries,
   checkArchiveIntegrity,
   readEntryBytes,
+  clearPreviews,
 };

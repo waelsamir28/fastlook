@@ -5,6 +5,81 @@
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
+/* ==========================================================================
+   Theme system (v1.3.0)
+   - dark (default) / light / system via [data-theme]
+   - accent color via [data-accent] (recolors every violet utility)
+   - light theme flips Tailwind's zinc ramp + white overlays automatically
+   - --vbg / --vbar / --paper keep document surfaces correct in both themes
+   ========================================================================== */
+:root {
+  --bg: #0b1220;
+  --vbg: #1c1c26;
+  --vbar: rgba(0, 0, 0, 0.4);
+  --paper: #ffffff;
+  --tx: #ffffff;
+  color-scheme: dark;
+}
+
+/* Accent palette — every `violet-*` utility follows these. */
+[data-accent="violet"] { --color-violet-600: #7c3aed; --color-violet-500: #8b5cf6; --color-violet-400: #a78bfa; --color-violet-300: #c4b5fd; --color-violet-200: #ddd6fe; }
+[data-accent="blue"] { --color-violet-600: #2563eb; --color-violet-500: #3b82f6; --color-violet-400: #60a5fa; --color-violet-300: #93c5fd; --color-violet-200: #bfdbfe; }
+[data-accent="green"] { --color-violet-600: #16a34a; --color-violet-500: #22c55e; --color-violet-400: #4ade80; --color-violet-300: #86efac; --color-violet-200: #bbf7d0; }
+[data-accent="amber"] { --color-violet-600: #d97706; --color-violet-500: #f59e0b; --color-violet-400: #fbbf24; --color-violet-300: #fcd34d; --color-violet-200: #fde68a; }
+[data-accent="rose"] { --color-violet-600: #e11d48; --color-violet-500: #f43f5e; --color-violet-400: #fb7185; --color-violet-300: #fda4af; --color-violet-200: #fecdd3; }
+[data-accent="cyan"] { --color-violet-600: #0891b2; --color-violet-500: #06b6d4; --color-violet-400: #22d3ee; --color-violet-300: #67e8f9; --color-violet-200: #a5f3fc; }
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f7fb;
+  --vbg: #ffffff;
+  --vbar: rgba(0, 0, 0, 0.05);
+  --tx: #18181b;
+
+  /* Flip the zinc ramp: bg-zinc-900 panels become light, text-zinc-100 dark. */
+  --color-zinc-50: #09090b;
+  --color-zinc-100: #18181b;
+  --color-zinc-200: #27272a;
+  --color-zinc-300: #3f3f46;
+  --color-zinc-400: #52525b;
+  --color-zinc-500: #71717a;
+  --color-zinc-600: #a1a1aa;
+  --color-zinc-700: #d4d4d8;
+  --color-zinc-800: #e4e4e7;
+  --color-zinc-900: #f4f4f5;
+  --color-zinc-950: #fafafa;
+
+  /* text-white + white/10 overlays and borders become near-black … */
+  --color-white: #101014;
+
+  /* … while accent tints on light panels stay readable. */
+  --color-violet-200: color-mix(in srgb, var(--color-violet-600) 78%, white);
+  --color-violet-300: color-mix(in srgb, var(--color-violet-600) 86%, white);
+  --color-violet-400: color-mix(in srgb, var(--color-violet-600) 93%, white);
+  --color-violet-500: color-mix(in srgb, var(--color-violet-600) 100%, white);
+
+  /* Status colors on light panels. */
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-red-400: #dc2626;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+  --color-blue-400: #2563eb;
+  --color-orange-400: #ea580c;
+  --color-pink-400: #db2777;
+  --color-yellow-400: #ca8a04;
+  --color-sky-400: #0284c7;
+}
+
+html[data-theme="light"] ::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.25); }
+html[data-theme="light"] ::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.4); }
+
+/* Document surfaces stay white in every theme (they replace solid bg-white). */
+.paper { background-color: var(--paper); }
+
 * { font-family: "Cairo", sans-serif; }
 .mono { font-family: "JetBrains Mono", monospace; }
 
@@ -44,3 +119,41 @@
 .slide-up { animation: slideUp .3s cubic-bezier(.22,1,.36,1) both; }
 .toast-in { animation: toastIn .3s ease both; }
 .eq-bar { animation: eq .9s ease-in-out infinite; transform-origin: bottom; }
+
+/* ==========================================================================
+   Floating preview window (item 1, 5, 7): themes + drag regions
+   ========================================================================== */
+.fl-root { background: var(--bg); }
+.fl-head {
+  -webkit-app-region: drag;
+  background: color-mix(in srgb, var(--color-white) 5%, transparent);
+}
+.fl-nodrag, .fl-foot, .fl-root button, .fl-root input { -webkit-app-region: no-drag; }
+
+.fl-root[data-ftheme="glass"] .fl-head {
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--color-white) 12%, transparent), color-mix(in srgb, var(--color-white) 4%, transparent));
+  backdrop-filter: blur(12px);
+}
+.fl-root[data-ftheme="glass"] { background: linear-gradient(165deg, color-mix(in srgb, var(--color-white) 7%, var(--bg)), var(--bg) 55%); }
+
+.fl-root[data-ftheme="minimal"] .fl-head,
+.fl-root[data-ftheme="minimal"] .fl-foot { background: transparent; border-color: transparent; }
+
+.fl-root[data-ftheme="neon"] { box-shadow: inset 0 0 60px color-mix(in srgb, var(--color-violet-600) 22%, transparent); }
+.fl-root[data-ftheme="neon"] .fl-head,
+.fl-root[data-ftheme="neon"] .fl-foot {
+  background: color-mix(in srgb, var(--color-violet-600) 10%, transparent);
+  border-color: color-mix(in srgb, var(--color-violet-500) 55%, transparent);
+}
+.fl-root[data-ftheme="neon"] .fl-head p { text-shadow: 0 0 12px color-mix(in srgb, var(--color-violet-400) 70%, transparent); }
+
+.fl-root[data-ftheme="paper"] { background: #f6f4ee; color: #2a2620; }
+.fl-root[data-ftheme="paper"] .fl-head { background: #efe9dc; border-color: #ddd6c8; }
+.fl-root[data-ftheme="paper"] .fl-head p { color: #2a2620; }
+.fl-root[data-ftheme="paper"] .fl-foot { background: #efe9dc; border-color: #ddd6c8; color: #6b6459; }
+.fl-root[data-ftheme="paper"] .fl-body { background: #f6f4ee; }
+
+.fl-root[data-ftheme="matte"] { background: #0a0a0c; }
+.fl-root[data-ftheme="matte"] .fl-head { background: #101013; border-color: #1e1e22; }
+.fl-root[data-ftheme="matte"] .fl-foot { background: #101013; border-color: #1e1e22; }
+.fl-root[data-ftheme="matte"] .fl-body { background: #0a0a0c; }

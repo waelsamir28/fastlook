@@ -13,9 +13,12 @@ const listeners = {};
 
 const electronMock = {
   contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
+  webUtils: { getPathForFile: (f) => `C:\\dropped\\${f && f.name}` },
   ipcRenderer: {
     invoke: (channel, ...args) => { calls.push({ channel, args }); return Promise.resolve(null); },
     on: (channel, cb) => { listeners[channel] = cb; },
+    removeListener: (channel, cb) => { if (listeners[channel] === cb) delete listeners[channel]; },
+    send: (channel, ...args) => { calls.push({ channel, args }); },
   },
 };
 
@@ -38,10 +41,14 @@ test("preload exposes the fastlock bridge", () => {
 test("API surface contains every documented method", () => {
   const api = exposed.fastlock;
   const required = [
-    "openFile", "openDirectory", "stat", "readText", "readDir", "saveText",
+    "openFile", "openDirectory", "pathForFile", "stat", "readText", "readDir", "saveText",
     "archiveEntries", "extractArchiveEntry", "extractArchiveEntries", "checkArchiveIntegrity",
     "parseOffice", "openDefault", "showInFolder", "openDefaultApps", "specialDirs",
     "addRecent", "listRecents", "notify", "checkUpdates", "onOpenPath",
+    "settingsGet", "settingsSet", "settingsReset", "settingsExport", "settingsImport", "onSettings",
+    "privacyClear", "logAdd", "logGet", "hotkeyStatus",
+    "previewOpen", "previewReady", "previewShown", "previewPin", "previewOpacity",
+    "previewHide", "previewOpenMain", "onPreviewShow",
   ];
   for (const m of required) {
     assert.strictEqual(typeof api[m], "function", `${m} must be a function`);
@@ -89,12 +96,23 @@ test("methods invoke the correct IPC channels with arguments", async () => {
   });
 });
 
-test("onOpenPath subscribes to the open-path event", () => {
+test("onOpenPath subscribes, announces readiness and unsubscribes", () => {
   const api = exposed.fastlock;
   delete listeners["open-path"];
+  calls.length = 0;
   let got = null;
-  api.onOpenPath((p) => { got = p; });
+  const off = api.onOpenPath((p) => { got = p; });
   assert.ok(listeners["open-path"], "must subscribe to open-path");
+  // The main process must only deliver once the renderer is ready.
+  assert.deepStrictEqual(calls[0], { channel: "open-path:ready", args: [] });
   listeners["open-path"]({}, "D:\\some\\file.pdf");
   assert.strictEqual(got, "D:\\some\\file.pdf");
+  // React StrictMode relies on the returned unsubscribe (no duplicate handlers).
+  assert.strictEqual(typeof off, "function");
+  off();
+  assert.strictEqual(listeners["open-path"], undefined, "must unsubscribe");
+});
+
+test("pathForFile resolves dropped files through webUtils", () => {
+  assert.strictEqual(exposed.fastlock.pathForFile({ name: "photo.png" }), "C:\\dropped\\photo.png");
 });

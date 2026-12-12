@@ -43,22 +43,41 @@ export interface VFile {
   folderChildren?: FileInfo[];
 }
 
-export const TYPE_LABEL: Record<FileType, string> = {
-  image: "صورة",
-  pdf: "مستند PDF",
-  office: "مستند Office",
-  video: "فيديو",
-  audio: "صوت",
-  archive: "أرشيف مضغوط",
-  code: "كود برمجي",
-  text: "ملف نصي",
-  folder: "مجلد",
-  design: "ملف تصميم",
-  unknown: "ملف",
+const TYPE_LABELS: Record<string, Record<FileType, string>> = {
+  ar: {
+    image: "صورة",
+    pdf: "مستند PDF",
+    office: "مستند Office",
+    video: "فيديو",
+    audio: "صوت",
+    archive: "أرشيف مضغوط",
+    code: "كود برمجي",
+    text: "ملف نصي",
+    folder: "مجلد",
+    design: "ملف تصميم",
+    unknown: "ملف",
+  },
+  en: {
+    image: "Image",
+    pdf: "PDF document",
+    office: "Office document",
+    video: "Video",
+    audio: "Audio",
+    archive: "Archive",
+    code: "Code",
+    text: "Text file",
+    folder: "Folder",
+    design: "Design file",
+    unknown: "File",
+  },
 };
 
+/** Localized type label (item 11 — bilingual UI). */
+export function typeLabel(type: FileType, lang: "ar" | "en" = "ar"): string {
+  return TYPE_LABELS[lang][type] ?? TYPE_LABELS[lang].unknown;
+}
+
 const IMAGE = ["PNG", "JPG", "JPEG", "WEBP", "GIF", "BMP", "ICO", "SVG", "AVIF", "TIF", "TIFF"];
-const RASTER_IMG = ["PNG", "JPG", "JPEG", "WEBP", "GIF", "BMP", "ICO", "AVIF", "TIF", "TIFF"];
 const DESIGN = ["PSD", "AI", "RAW", "CR2", "CR3", "NEF", "ARW", "EPS", "XD", "SKETCH", "FIG"];
 const PDF = ["PDF"];
 const VIDEO = ["MP4", "MOV", "WEBM", "MKV", "AVI", "WMV", "M4V", "FLV"];
@@ -79,7 +98,8 @@ export function extOf(name: string): string {
 
 export function typeOfFile(nameOrExt: string): FileType {
   const ext = (nameOrExt.includes(".") ? extOf(nameOrExt) : nameOrExt.toUpperCase()).toUpperCase();
-  if (IMAGE.includes(ext) && RASTER_IMG.includes(ext)) return "image";
+  // SVG belongs here too: the protocol serves it with a sandboxed CSP.
+  if (IMAGE.includes(ext)) return "image";
   if (DESIGN.includes(ext)) return "design";
   if (PDF.includes(ext)) return "pdf";
   if (VIDEO.includes(ext)) return "video";
