@@ -1,0 +1,40 @@
+                          ALG-FASTLOCK — END USER LICENSE AGREEMENT
+                          ============================================
+
+IMPORTANT — READ CAREFULLY: This End User License Agreement ("Agreement") is a
+legal contract between you (either an individual or a single entity, "You") and
+ALG ("Licensor") for the ALG-FASTLOCK software product, which includes the
+computer software, the associated media, printed materials, and electronic
+documentation (collectively, the "Software").
+
+By installing, copying, or otherwise using the Software, You agree to be bound
+by the terms of this Agreement. If You do not agree to the terms of this
+Agreement, do not install or use the Software.
+
+1. GRANT OF LICENSE
+Subject to the terms of this Agreement, Licensor grants You a revocable,
+non-exclusive, non-transferable license to install and use the Software on a
+single computer for personal or internal business purposes.
+
+2. RESTRICTIONS
+You shall not, and shall not permit others to: (a) license, sell, rent, lease,
+lend, or otherwise distribute the Software; (b) reverse engineer, decompile, or
+disassemble the Software, except to the extent expressly permitted by
+applicable law; (c) remove or alter any proprietary notices or labels on the
+Software.
+
+3. NO WARRANTY
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL LICENSOR BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THE
+SOFTWARE.
+
+4. TERMINATION
+This Agreement is effective until terminated. Your rights under this Agreement
+will terminate automatically without notice if You fail to comply with any term
+hereof. Upon termination, You shall cease all use of the Software and destroy
+all copies.
+
+Copyright © 2024 ALG. All rights reserved. ALG-FASTLOCK and the ALG-FASTLOCK
+logo are trademarks of ALG.
