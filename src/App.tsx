@@ -2,16 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Zap, Search, Folder, HardDrive, Clock3, ExternalLink, FolderOpen, Home, ChevronRight,
   Upload, ArrowUp, FileWarning, Star, Copy, ArrowRight, List, LayoutGrid, ArrowDownUp,
-  Settings, RefreshCw, ShieldCheck, X,
+  Settings, RefreshCw, ShieldCheck, X, Image as ImageIcon, PanelLeftClose, PanelLeftOpen,
 } from "lucide-react";
 import {
   FileGlyph, CodeViewer, ImageViewer, PdfViewer, MediaViewer, ArchiveViewer,
   OfficeViewer, FallbackViewer, VirtualList,
 } from "./components/Viewers";
+import SettingsScreen from "./components/SettingsScreen";
 import {
   fastlockUrl, formatBytes, formatDate, typeOfFile, TYPE_LABEL,
   type FileInfo, type VFile, type FileType, type OfficeData,
 } from "./data";
+import { t, getLang } from "./i18n";
+import { applyPrefs, cachedPrefs, type Prefs } from "./theme";
 
 declare global {
   interface Window {
@@ -22,6 +25,8 @@ declare global {
       readText: (p: string) => Promise<string>;
       readDir: (p: string) => Promise<FileInfo[]>;
       saveText: (defaultName: string, content: string) => Promise<string | null>;
+      thumb: (p: string) => Promise<string | null>;
+      getPathForFile: (file: File) => string;
       archiveEntries: (p: string) => Promise<{ name: string; size: number }[]>;
       extractArchiveEntry: (p: string, entry: string) => Promise<string>;
       extractArchiveEntries: (p: string, names: string[]) => Promise<{ canceled?: boolean; done: number; failed: string[]; dest?: string }>;
@@ -33,6 +38,20 @@ declare global {
       specialDirs: () => Promise<{ name: string; path: string }[]>;
       addRecent: (p: string) => Promise<boolean>;
       listRecents: () => Promise<string[]>;
+      clearRecents: () => Promise<boolean>;
+      showFloating: (p: string) => Promise<boolean>;
+      closeFloating: () => Promise<boolean>;
+      floatPin: (on: boolean) => Promise<boolean>;
+      floatOpacity: (v: number) => Promise<number>;
+      floatNavigate: (currentPath: string, dir: "prev" | "next") => Promise<{ path: string; siblings: string[] } | null>;
+      onFloatOpen: (cb: (payload: { path: string; siblings: string[] }) => void) => void;
+      settingsGet: () => Promise<Prefs>;
+      settingsSet: (patch: Partial<Prefs>) => Promise<Prefs & { error?: string }>;
+      settingsExport: () => Promise<string | null>;
+      settingsImport: () => Promise<Prefs | { error: string } | null>;
+      settingsReset: () => Promise<Prefs>;
+      logTail: (n?: number) => Promise<string[]>;
+      capturePreview: (which?: string) => Promise<boolean>;
       notify: (title: string, body: string) => Promise<boolean>;
       contextMenu: {
         set: (enable: boolean) => Promise<{ ok: boolean; enabled?: boolean; error?: string }>;
@@ -40,11 +59,13 @@ declare global {
       };
       checkUpdates: () => Promise<{ status: string; version?: string; message?: string }>;
       onOpenPath: (cb: (p: string) => void) => void;
+      onOpenSettings: (cb: () => void) => void;
+      onSettingsChanged: (cb: (s: Prefs) => void) => void;
     };
   }
 }
 
-type View = "home" | "folder" | "preview";
+type View = "home" | "folder" | "preview" | "settings";
 type BackTarget = { kind: "home" } | { kind: "folder"; path: string } | { kind: "file"; path: string } | null;
 type Pin = { path: string; name: string; ext: string; type: FileType };
 type SortKey = "name" | "size" | "date";
@@ -66,16 +87,28 @@ function crumbsOf(p: string): { name: string; path: string }[] {
   });
 }
 
-const FILTERS: { id: string; label: string; types: FileType[] }[] = [
-  { id: "all", label: "الكل", types: [] },
-  { id: "image", label: "صور", types: ["image", "design"] },
-  { id: "pdf", label: "PDF", types: ["pdf"] },
-  { id: "video", label: "فيديو", types: ["video"] },
-  { id: "audio", label: "صوت", types: ["audio"] },
-  { id: "archive", label: "أرشيف", types: ["archive"] },
-  { id: "text", label: "نصوص وكود", types: ["text", "code"] },
-  { id: "office", label: "Office", types: ["office"] },
+const FILTERS: { id: string; labelKey: string; types: FileType[] }[] = [
+  { id: "all", labelKey: "all", types: [] },
+  { id: "image", labelKey: "images", types: ["image", "design"] },
+  { id: "pdf", labelKey: "pdfs", types: ["pdf"] },
+  { id: "video", labelKey: "videos", types: ["video"] },
+  { id: "audio", labelKey: "audio", types: ["audio"] },
+  { id: "archive", labelKey: "archives", types: ["archive"] },
+  { id: "text", labelKey: "texts", types: ["text", "code"] },
+  { id: "office", labelKey: "office", types: ["office"] },
 ];
+
+/** Cached thumbnail for the folder grid (item: thumb cache). */
+function Thumb({ path }: { path: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    window.fastlock.thumb(path).then((d) => { if (alive) setSrc(d); }).catch(() => {});
+    return () => { alive = false; };
+  }, [path]);
+  if (!src) return <div className="w-full h-16 rounded-lg bg-sky-500/15 animate-pulse" />;
+  return <img src={src} alt="" loading="lazy" className="w-full h-full object-cover" />;
+}
 
 export default function App() {
   const fl = window.fastlock;
@@ -91,21 +124,18 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // item 1: grid (with thumbnails) / list (virtualized) folder modes
   const [folderMode, setFolderMode] = useState<"grid" | "list">("grid");
-  // item 15: type filter + sort
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
-  // item 18: keyboard active row + reading font size
   const [activeIdx, setActiveIdx] = useState(-1);
   const [textSize, setTextSize] = useState(13);
-  // item 16: pinned favorites (localStorage)
   const [pins, setPins] = useState<Pin[]>(() => {
     try { return JSON.parse(localStorage.getItem("fastlock.pins") || "[]"); } catch { return []; }
   });
-  // item 17: session restore + navigation back stack
   const [backTarget, setBackTarget] = useState<BackTarget>(null);
   const [ctxOn, setCtxOn] = useState(false);
+  const [prefs, setPrefsState] = useState<Prefs>(() => cachedPrefs());
+  const [, setLangVersion] = useState(0);
   const restoredRef = useRef(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const viewRef = useRef<View>("home");
@@ -120,6 +150,19 @@ export default function App() {
   const refreshRecents = useCallback(async () => {
     try { setRecents(await fl.listRecents()); } catch { /* ignore */ }
   }, []);
+
+  /** Persist settings (main process) + apply theme/lang locally. */
+  const setPrefs = useCallback(async (patch: Partial<Prefs>) => {
+    try {
+      const next = await fl.settingsSet(patch);
+      if ((next as any).error) { showToast(t("importFailed")); return; }
+      applyPrefs(next);
+      setPrefsState(next);
+      setLangVersion((v) => v + 1);
+    } catch (e: any) {
+      showToast("⚠ " + (e?.message || e));
+    }
+  }, [fl, showToast]);
 
   const openPath = useCallback(
     async (p: string, opts?: { recent?: boolean }) => {
@@ -141,6 +184,7 @@ export default function App() {
             prev.view === "home" ? { kind: "home" }
             : prev.view === "folder" && prev.folderPath ? { kind: "folder", path: prev.folderPath }
             : prev.view === "preview" && prev.current ? { kind: "file", path: prev.current.id }
+            : prev.view === "settings" ? { kind: "home" }
             : { kind: "home" }
           );
         } else {
@@ -168,11 +212,12 @@ export default function App() {
           setBackTarget(
             prev.view === "folder" && prev.folderPath ? { kind: "folder", path: prev.folderPath }
             : prev.view === "preview" && prev.current ? { kind: "file", path: prev.current.id }
+            : prev.view === "settings" ? { kind: "home" }
             : { kind: "home" }
           );
           try { localStorage.setItem("fastlock.lastFile", p); } catch { /* ignore */ }
           if (info.sizeBytes > 200 * 1024 * 1024) {
-            fl.notify("تم فتح ملف كبير", `${info.name} — ${formatBytes(info.sizeBytes)}`);
+            fl.notify("ALG-FASTLOCK", `${info.name} — ${formatBytes(info.sizeBytes)}`);
           }
         }
         if (opts?.recent !== false) {
@@ -180,12 +225,12 @@ export default function App() {
           await refreshRecents();
         }
       } catch (e: any) {
-        showToast("تعذّر فتح: " + (e?.message || e));
+        showToast(t("openFailed") + " " + (e?.message || e));
       } finally {
         setLoading(false);
       }
     },
-    [showToast, refreshRecents, view, folderPath, current]
+    [showToast, refreshRecents, view, folderPath, current, fl]
   );
 
   const goBack = useCallback(() => {
@@ -201,7 +246,7 @@ export default function App() {
 
   // item 17 — restore the last previewed file shortly after startup
   useEffect(() => {
-    const t = setTimeout(async () => {
+    const tmo = setTimeout(async () => {
       if (restoredRef.current || viewRef.current !== "home") return;
       restoredRef.current = true;
       try {
@@ -210,19 +255,23 @@ export default function App() {
         const info = await fl.stat(last);
         if (info && !info.isDir) {
           await openPath(last, { recent: false });
-          showToast("تم استئناف آخر ملف معاينة");
+          showToast(t("restored"));
         }
       } catch { /* file gone — ignore */ }
     }, 900);
-    return () => clearTimeout(t);
-  }, [openPath, showToast]);
+    return () => clearTimeout(tmo);
+  }, [openPath, showToast, fl]);
 
   useEffect(() => {
     fl.specialDirs().then(setSpecials).catch(() => {});
     refreshRecents();
     fl.onOpenPath((p) => openPath(p));
     fl.contextMenu.status().then(setCtxOn).catch(() => {});
-  }, [openPath, refreshRecents]);
+    fl.onOpenSettings(() => setView("settings"));
+    fl.onSettingsChanged((s) => { applyPrefs(s); setPrefsState(s); setLangVersion((v) => v + 1); });
+    // refresh prefs from main (source of truth)
+    fl.settingsGet().then((s) => { setPrefsState(s); applyPrefs(s); }).catch(() => {});
+  }, [openPath, refreshRecents, fl]);
 
   const openFileDialog = async () => {
     const p = await fl.openFile();
@@ -233,7 +282,6 @@ export default function App() {
     if (p) openPath(p);
   };
 
-  // item 2 — preview a file that lives inside an archive (extract to temp)
   const previewArchiveEntry = useCallback(async (entryName: string) => {
     if (!current) return;
     try {
@@ -243,13 +291,12 @@ export default function App() {
       await openPath(tmp, { recent: false });
       setBackTarget({ kind: "file", path: archivePath });
     } catch (e: any) {
-      showToast("تعذّر فتح العنصر: " + (e?.message || e));
+      showToast(t("openFailed") + " " + (e?.message || e));
     } finally {
       setLoading(false);
     }
-  }, [current, openPath, showToast]);
+  }, [current, openPath, showToast, fl]);
 
-  // item 18 — arrow-key sibling navigation inside the preview
   const navigateSibling = useCallback(async (dir: 1 | -1) => {
     if (!current) return;
     const parent = parentOf(current.id);
@@ -260,15 +307,15 @@ export default function App() {
       const next = list[idx + dir];
       if (next) await openPath(next.path, { recent: false });
     } catch { /* ignore */ }
-  }, [current, openPath]);
+  }, [current, openPath, fl]);
 
-  // item 18 — global keyboard shortcuts
+  // item 18 — global keyboard shortcuts (Space = floating preview)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      const inInput = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      const el = e.target as HTMLElement | null;
+      const inInput = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
       if (e.key === "Escape") {
-        if (inInput) { (t as HTMLInputElement).blur(); return; }
+        if (inInput) { (el as HTMLInputElement).blur(); return; }
         goBack();
         return;
       }
@@ -278,9 +325,15 @@ export default function App() {
         if (e.key === "f") { e.preventDefault(); searchRef.current?.focus(); return; }
         if (e.key === "=" || e.key === "+") { e.preventDefault(); setTextSize((s) => Math.min(30, s + 1)); return; }
         if (e.key === "-") { e.preventDefault(); setTextSize((s) => Math.max(9, s - 1)); return; }
+        if (e.key === "b") { e.preventDefault(); setPrefs({ focusMode: !(prefs.focusMode) }); return; }
         return;
       }
       if (inInput) return;
+      // SPACE — quick floating preview (the "مسطرة" shortcut)
+      if (e.key === " " || e.code === "Space") {
+        if (openFloatingActive()) e.preventDefault();
+        return;
+      }
       if (view === "preview" && current && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         e.preventDefault();
         navigateSibling(e.key === "ArrowRight" ? 1 : -1);
@@ -310,8 +363,10 @@ export default function App() {
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDrag(false);
-    const f = (e.dataTransfer.files as any)?.[0];
-    if (f && f.path) openPath(f.path);
+    const f = e.dataTransfer.files?.[0];
+    if (!f) return;
+    const p = fl.getPathForFile(f);
+    if (p) openPath(p);
   };
 
   // item 15 — filter + search + sort pipeline (folders always stay visible)
@@ -336,6 +391,16 @@ export default function App() {
     return list;
   })();
 
+  /** Space bar → floating preview of the active/selected file (in-app). */
+  const openFloatingActive = useCallback(() => {
+    if (view === "preview" && current) { fl.showFloating(current.id); return true; }
+    if (view === "folder" && activeIdx >= 0 && filtered[activeIdx] && !filtered[activeIdx].isDir) {
+      fl.showFloating(filtered[activeIdx].path);
+      return true;
+    }
+    return false;
+  }, [view, current, activeIdx, filtered, fl]);
+
   // item 16 — pins
   const persistPins = (next: Pin[]) => {
     setPins(next);
@@ -346,29 +411,29 @@ export default function App() {
     if (!current) return;
     if (pinned) persistPins(pins.filter((x) => x.path !== current.id));
     else persistPins([...pins, { path: current.id, name: current.name, ext: current.ext, type: current.type }]);
-    showToast(pinned ? "تمت إزالة التثبيت" : "تم تثبيت الملف");
+    showToast(pinned ? t("unpinnedDone") : t("pinnedDone"));
   };
 
-  // item 10/12/19 — settings actions
+  // settings actions
   const toggleContextMenu = async () => {
     const next = !ctxOn;
     const r = await fl.contextMenu.set(next);
-    if (r.ok) { setCtxOn(next); showToast(next ? "تمت إضافة «معاينة بـ ALG-FASTLOCK» لقائمة السياق" : "تم إزالة قائمة السياق"); }
-    else showToast(r.error || "تعذّر تحديث قائمة السياق");
+    if (r.ok) { setCtxOn(next); showToast(next ? t("ctxAdded") : t("ctxRemoved")); }
+    else showToast(r.error || t("ctxFailed"));
   };
   const resetDefaults = async () => {
     await fl.openDefaultApps();
-    showToast("افتح إعدادات ويندوز «التطبيقات الافتراضية» وأعد تعيين ارتباطات ALG-FASTLOCK");
+    showToast(t("resetHint"));
   };
   const checkUpdates = async () => {
-    showToast("جارٍ فحص التحديثات...");
+    showToast(t("checkingUpdates"));
     const r = await fl.checkUpdates();
-    if (r.status === "latest") showToast(`أنت على أحدث إصدار (${r.version})`);
-    else if (r.status === "dev") showToast("وضع التطوير — لا توجد تحديثات هنا");
-    else if (r.status === "downloaded") showToast(`تم تنزيل التحديث ${r.version} — أعد التشغيل لتطبيقه`);
-    else if (r.status === "later") showToast("تم تأجيل التحديث");
+    if (r.status === "latest") showToast(`${t("upToDate")} (${r.version})`);
+    else if (r.status === "dev") showToast(t("devMode"));
+    else if (r.status === "downloaded") showToast(`${t("updateDownloaded")} ${r.version}`);
+    else if (r.status === "later") showToast(t("updateLater"));
     else if (r.status === "installing") { /* restarting */ }
-    else showToast("تعذّر الفحص — تحقق من الاتصال بالإنترنت");
+    else showToast(t("updateFailed"));
   };
 
   const renderViewer = () => {
@@ -377,12 +442,14 @@ export default function App() {
       case "image": return <ImageViewer file={current} />;
       case "pdf": return <PdfViewer file={current} />;
       case "video": case "audio": return <MediaViewer file={current} />;
-      case "archive": return <ArchiveViewer file={current} onPreviewEntry={previewArchiveEntry} toast={showToast} notify={(t, b) => fl.notify(t, b)} />;
+      case "archive": return <ArchiveViewer file={current} onPreviewEntry={previewArchiveEntry} toast={showToast} notify={(tt, bb) => fl.notify(tt, bb)} />;
       case "code": case "text": return <CodeViewer file={current} fontSize={textSize} setFontSize={setTextSize} />;
       case "office": return current.office ? <OfficeViewer file={current} /> : <FallbackViewer file={current} />;
       default: return <FallbackViewer file={current} />;
     }
   };
+
+  const sidebarHidden = !!prefs.focusMode;
 
   return (
     <div
@@ -391,6 +458,7 @@ export default function App() {
       onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
       onDragLeave={() => setDrag(false)}
       onDrop={onDrop}
+      dir={getLang() === "ar" ? "rtl" : "ltr"}
     >
       {/* Top bar */}
       <div className="flex items-center gap-3 px-4 py-2.5 bg-zinc-900/80 border-b border-white/10 backdrop-blur-xl shrink-0">
@@ -398,21 +466,25 @@ export default function App() {
           <span className="w-9 h-9 rounded-xl bg-violet-600 flex items-center justify-center shadow-lg shadow-violet-600/40 group-hover:scale-105 transition"><Zap className="w-5 h-5 text-white" /></span>
           <div className="text-left leading-tight">
             <p className="font-black text-sm text-white">ALG-FASTLOCK</p>
-            <p className="text-[10px] text-zinc-400">معاينة فورية للملفات</p>
+            <p className="text-[10px] text-zinc-400">{t("tagline")}</p>
           </div>
         </button>
 
         {view !== "home" && (
-          <button onClick={goBack} title="رجوع (Esc)" className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-white transition">
+          <button onClick={goBack} title={t("back") + " (Esc)"} className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-white transition">
             <ArrowRight className="w-4 h-4" />
           </button>
         )}
 
         <button onClick={openFileDialog} className="ml-1 flex items-center gap-2 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-bold shadow-lg shadow-violet-600/30 transition">
-          <FolderOpen className="w-4 h-4" /> فتح ملف
+          <FolderOpen className="w-4 h-4" /> {t("openFile")}
         </button>
         <button onClick={openFolderDialog} className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold transition">
-          <Folder className="w-4 h-4" /> فتح مجلد
+          <Folder className="w-4 h-4" /> {t("openFolder")}
+        </button>
+        <button onClick={() => setView("settings")} title={t("settings")}
+          className={`p-2 rounded-xl transition ${view === "settings" ? "bg-violet-600 text-white" : "bg-white/10 hover:bg-white/15 text-white"}`}>
+          <Settings className="w-4 h-4" />
         </button>
 
         <div className="ml-auto flex items-center gap-2 bg-white/10 border border-white/10 rounded-xl px-3 py-2 w-64">
@@ -421,7 +493,7 @@ export default function App() {
             ref={searchRef}
             value={query}
             onChange={(e) => { setQuery(e.target.value); setActiveIdx(-1); }}
-            placeholder={folderPath ? "ابحث في هذا المجلد... (Ctrl+F)" : "ابحث في الأخيرة..."}
+            placeholder={folderPath ? t("searchHere") : t("searchRecents")}
             className="bg-transparent outline-none text-sm text-white placeholder:text-zinc-500 w-full"
           />
         </div>
@@ -431,76 +503,86 @@ export default function App() {
 
       <div className="flex-1 flex min-h-0">
         {/* Sidebar */}
-        <aside className="w-64 shrink-0 bg-zinc-900/50 border-l border-white/10 p-3 overflow-auto">
-          <p className="px-2 pb-1.5 text-zinc-400 font-bold text-[10px]">الأماكن السريعة</p>
-          {specials.map((s) => (
-            <button key={s.path} onClick={() => openPath(s.path)} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 text-zinc-200 text-sm transition">
-              <HardDrive className="w-4 h-4 text-violet-400 shrink-0" />
-              <span className="truncate" dir="ltr">{s.name}</span>
-            </button>
-          ))}
-
-          {pins.length > 0 && (
-            <>
-              <p className="px-2 pt-4 pb-1.5 text-zinc-400 font-bold text-[10px]">المثبّتة</p>
-              {pins.map((pin) => (
-                <div key={pin.path} className="group flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/10 transition">
-                  <button onClick={() => openPath(pin.path)} className="flex items-center gap-2.5 flex-1 min-w-0 text-right">
-                    <Star className="w-3.5 h-3.5 text-amber-400 shrink-0 fill-amber-400" />
-                    <span className="truncate text-[12px] text-zinc-300" dir="ltr">{pin.name}</span>
-                  </button>
-                  <button onClick={() => persistPins(pins.filter((x) => x.path !== pin.path))}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-400 transition" title="إلغاء التثبيت">
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </>
-          )}
-
-          <p className="px-2 pt-4 pb-1.5 text-zinc-400 font-bold text-[10px]">الملفات الأخيرة</p>
-          {recents.length === 0 && <p className="px-2 text-zinc-600 text-xs">لا توجد ملفات بعد</p>}
-          {recents.map((p) => {
-            const base = p.split(/[\\/]/).pop() || p;
-            return (
-              <button key={p} onClick={() => openPath(p)} className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/10 text-right transition">
-                <Clock3 className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                <span className="truncate text-[12px] text-zinc-300" dir="ltr">{base}</span>
+        {!sidebarHidden && (
+          <aside className="w-64 shrink-0 bg-zinc-900/50 border-l border-white/10 p-3 overflow-auto">
+            <p className="px-2 pb-1.5 text-zinc-400 font-bold text-[10px]">{t("quickPlaces")}</p>
+            {specials.map((s) => (
+              <button key={s.path} onClick={() => openPath(s.path)} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 text-zinc-200 text-sm transition">
+                <HardDrive className="w-4 h-4 text-violet-400 shrink-0" />
+                <span className="truncate" dir="ltr">{s.name}</span>
               </button>
-            );
-          })}
+            ))}
 
-          {/* Settings (items 10, 12, 19) */}
-          <div className="mt-5 pt-4 border-t border-white/10">
-            <p className="px-2 pb-2 text-zinc-400 font-bold text-[10px] flex items-center gap-1.5"><Settings className="w-3 h-3" /> الإعدادات</p>
-            <button onClick={toggleContextMenu} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 transition">
-              <ShieldCheck className={`w-4 h-4 shrink-0 ${ctxOn ? "text-emerald-400" : "text-zinc-500"}`} />
-              <span className="text-[12px] text-zinc-300">قائمة السياق في ويندوز</span>
-              <span className={`mr-auto w-8 h-4 rounded-full relative transition ${ctxOn ? "bg-emerald-500" : "bg-zinc-600"}`}>
-                <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${ctxOn ? "right-4.5" : "right-0.5"}`} style={{ right: ctxOn ? "18px" : "2px" }} />
-              </span>
-            </button>
-            <button onClick={resetDefaults} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 transition">
-              <ExternalLink className="w-4 h-4 text-zinc-500 shrink-0" />
-              <span className="text-[12px] text-zinc-300">إعادة الافتراضي لويندوز</span>
-            </button>
-            <button onClick={checkUpdates} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 transition">
-              <RefreshCw className="w-4 h-4 text-zinc-500 shrink-0" />
-              <span className="text-[12px] text-zinc-300">فحص التحديثات...</span>
-            </button>
-          </div>
+            {pins.length > 0 && (
+              <>
+                <p className="px-2 pt-4 pb-1.5 text-zinc-400 font-bold text-[10px]">{t("pinned")}</p>
+                {pins.map((pin) => (
+                  <div key={pin.path} className="group flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/10 transition">
+                    <button onClick={() => openPath(pin.path)} className="flex items-center gap-2.5 flex-1 min-w-0 text-right">
+                      <Star className="w-3.5 h-3.5 text-amber-400 shrink-0 fill-amber-400" />
+                      <span className="truncate text-[12px] text-zinc-300" dir="ltr">{pin.name}</span>
+                    </button>
+                    <button onClick={() => persistPins(pins.filter((x) => x.path !== pin.path))}
+                      className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-400 transition" title={t("unpin")}>
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
 
-          <div className="mt-4 pt-3 border-t border-white/10 text-[10px] text-zinc-600 leading-relaxed">
-            <p>• Ctrl + O فتح ملف — Ctrl + E فتح مجلد</p>
-            <p>• Ctrl + F بحث — Esc رجوع</p>
-            <p>• أسهم ← → للتنقل بين الملفات</p>
-            <p>• Ctrl + / − تكبير خط القراءة</p>
-            <p>• Ctrl + Alt + Space إظهار/إخفاء النافذة</p>
-          </div>
-        </aside>
+            <p className="px-2 pt-4 pb-1.5 text-zinc-400 font-bold text-[10px]">{t("recents")}</p>
+            {recents.length === 0 && <p className="px-2 text-zinc-600 text-xs">{t("noRecents")}</p>}
+            {recents.map((p) => {
+              const base = p.split(/[\\/]/).pop() || p;
+              return (
+                <button key={p} onClick={() => openPath(p)} className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/10 text-right transition">
+                  <Clock3 className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                  <span className="truncate text-[12px] text-zinc-300" dir="ltr">{base}</span>
+                </button>
+              );
+            })}
+
+            {/* Settings section */}
+            <div className="mt-5 pt-4 border-t border-white/10">
+              <p className="px-2 pb-2 text-zinc-400 font-bold text-[10px] flex items-center gap-1.5"><Settings className="w-3 h-3" /> {t("settings")}</p>
+              <button onClick={toggleContextMenu} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 transition">
+                <ShieldCheck className={`w-4 h-4 shrink-0 ${ctxOn ? "text-emerald-400" : "text-zinc-500"}`} />
+                <span className="text-[12px] text-zinc-300">{t("contextMenu")}</span>
+                <span className={`mr-auto w-8 h-4 rounded-full relative transition ${ctxOn ? "bg-emerald-500" : "bg-zinc-600"}`}>
+                  <span className="absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all" style={{ right: ctxOn ? "18px" : "2px" }} />
+                </span>
+              </button>
+              <button onClick={resetDefaults} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 transition">
+                <ExternalLink className="w-4 h-4 text-zinc-500 shrink-0" />
+                <span className="text-[12px] text-zinc-300">{t("resetDefaults")}</span>
+              </button>
+              <button onClick={checkUpdates} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 transition">
+                <RefreshCw className="w-4 h-4 text-zinc-500 shrink-0" />
+                <span className="text-[12px] text-zinc-300">{t("checkUpdates")}</span>
+              </button>
+              <button onClick={() => setView("settings")} className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-right hover:bg-white/10 transition">
+                <Settings className="w-4 h-4 text-zinc-500 shrink-0" />
+                <span className="text-[12px] text-zinc-300">{t("settingsTitle")}</span>
+              </button>
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-white/10 text-[10px] text-zinc-600 leading-relaxed">
+              <p>• {t("hintCtrlO")}</p>
+              <p>• {t("hintCtrlF")}</p>
+              <p>• {t("hintArrows")}</p>
+              <p>• {t("hintFont")}</p>
+              <p>• {t("hintTray")}</p>
+            </div>
+          </aside>
+        )}
 
         {/* Main */}
         <main className="flex-1 min-w-0 flex">
+          {view === "settings" && (
+            <SettingsScreen prefs={prefs} setPrefs={setPrefs} onToast={showToast} onClose={() => setView("home")} />
+          )}
+
           {view === "preview" && current && (
             <>
               <div className="flex-1 min-w-0">{renderViewer()}</div>
@@ -509,24 +591,31 @@ export default function App() {
                 <p className="text-white font-bold break-all mt-3 text-sm" dir="ltr">{current.name}</p>
                 <p className="text-zinc-400 text-xs mt-1">{TYPE_LABEL[current.type]}</p>
                 <dl className="mt-4 space-y-2 text-xs">
-                  <div className="flex justify-between gap-2"><dt className="text-zinc-500">الحجم</dt><dd className="text-zinc-200 mono" dir="ltr">{current.size}</dd></div>
-                  <div className="flex justify-between gap-2"><dt className="text-zinc-500">التعديل</dt><dd className="text-zinc-200" dir="ltr">{current.modified}</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-zinc-500">{t("size")}</dt><dd className="text-zinc-200 mono" dir="ltr">{current.size}</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-zinc-500">{t("modified")}</dt><dd className="text-zinc-200" dir="ltr">{current.modified}</dd></div>
                 </dl>
                 <p className="mt-3 text-[11px] text-zinc-500 break-all leading-relaxed" dir="ltr">{current.id}</p>
                 <div className="mt-4 space-y-2">
-                  <button onClick={() => fl.openDefault(current.id)} className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-sm transition"><ExternalLink className="w-4 h-4" /> فتح بالبرنامج الافتراضي</button>
+                  <button onClick={() => fl.openDefault(current.id)} className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-sm transition"><ExternalLink className="w-4 h-4" /> {t("openDefault")}</button>
+                  <button onClick={() => fl.showFloating(current.id)} className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold transition">
+                    <ImageIcon className="w-4 h-4" /> {t("floatPreview")} <span className="text-[10px] opacity-60">Space</span>
+                  </button>
                   <div className="flex gap-2">
                     <button onClick={togglePin} className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-sm transition ${pinned ? "bg-amber-500/20 border border-amber-400/40 text-amber-300" : "bg-white/10 hover:bg-white/15 text-white"}`}>
-                      <Star className={`w-4 h-4 ${pinned ? "fill-amber-300" : ""}`} /> {pinned ? "مثبَّت" : "تثبيت"}
+                      <Star className={`w-4 h-4 ${pinned ? "fill-amber-300" : ""}`} /> {pinned ? t("pinnedLabel") : t("pin")}
                     </button>
-                    <button onClick={() => { navigator.clipboard.writeText(current.id).then(() => showToast("تم نسخ المسار")).catch(() => showToast("تعذّر النسخ")); }}
+                    <button onClick={() => { navigator.clipboard.writeText(current.id).then(() => showToast(t("copied"))).catch(() => showToast(t("copyFailed"))); }}
                       className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm transition">
-                      <Copy className="w-4 h-4" /> نسخ المسار
+                      <Copy className="w-4 h-4" /> {t("copyPath")}
                     </button>
                   </div>
-                  <button onClick={() => fl.showInFolder(current.id)} className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm transition"><Folder className="w-4 h-4" /> إظهار في المجلد</button>
+                  <button onClick={async () => { const ok = await fl.capturePreview("main"); showToast(ok ? t("captured") : t("captureFailed")); }}
+                    className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-300 text-sm transition">
+                    <ImageIcon className="w-4 h-4" /> {t("copyAsImage")}
+                  </button>
+                  <button onClick={() => fl.showInFolder(current.id)} className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm transition"><Folder className="w-4 h-4" /> {t("showInFolder")}</button>
                   {parentOf(current.id) && (
-                    <button onClick={() => openPath(parentOf(current.id))} className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-300 text-sm transition"><ArrowUp className="w-4 h-4" /> مجلد الأب</button>
+                    <button onClick={() => openPath(parentOf(current.id))} className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-300 text-sm transition"><ArrowUp className="w-4 h-4" /> {t("parentFolder")}</button>
                   )}
                 </div>
               </div>
@@ -544,24 +633,27 @@ export default function App() {
                   </span>
                 ))}
                 <div className="mr-auto flex items-center gap-1.5">
-                  <button onClick={() => setFolderMode("grid")} title="شبكة" className={`p-1.5 rounded-lg transition ${folderMode === "grid" ? "bg-violet-600 text-white" : "text-zinc-400 hover:bg-white/10"}`}><LayoutGrid className="w-4 h-4" /></button>
-                  <button onClick={() => setFolderMode("list")} title="قائمة (للأداء مع آلاف الملفات)" className={`p-1.5 rounded-lg transition ${folderMode === "list" ? "bg-violet-600 text-white" : "text-zinc-400 hover:bg-white/10"}`}><List className="w-4 h-4" /></button>
+                  <button onClick={() => setFolderMode("grid")} title={t("gridMode")} className={`p-1.5 rounded-lg transition ${folderMode === "grid" ? "bg-violet-600 text-white" : "text-zinc-400 hover:bg-white/10"}`}><LayoutGrid className="w-4 h-4" /></button>
+                  <button onClick={() => setFolderMode("list")} title={t("listMode")} className={`p-1.5 rounded-lg transition ${folderMode === "list" ? "bg-violet-600 text-white" : "text-zinc-400 hover:bg-white/10"}`}><List className="w-4 h-4" /></button>
+                  <button onClick={() => setPrefs({ focusMode: !prefs.focusMode })} title={t("focusMode")} className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/10 transition">
+                    {sidebarHidden ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
 
-              {/* item 15 — filter chips + sort */}
+              {/* filter chips + sort */}
               <div className="flex items-center gap-1.5 px-4 py-2 border-b border-white/10 overflow-x-auto whitespace-nowrap shrink-0">
                 {FILTERS.map((f) => (
                   <button key={f.id} onClick={() => { setFilter(f.id); setActiveIdx(-1); }}
                     className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition ${filter === f.id ? "bg-violet-600 text-white" : "bg-white/5 text-zinc-400 hover:bg-white/10 border border-white/10"}`}>
-                    {f.label}
+                    {t(f.labelKey)}
                   </button>
                 ))}
                 <div className="mr-auto flex items-center gap-1">
-                  {([["name", "الاسم"], ["size", "الحجم"], ["date", "التاريخ"]] as [SortKey, string][]).map(([k, label]) => (
+                  {([["name", "sortName"], ["size", "sortSize"], ["date", "sortDate"]] as [SortKey, string][]).map(([k, key]) => (
                     <button key={k} onClick={() => setSort((s) => s.key === k ? { key: k, dir: s.dir === 1 ? -1 : 1 } : { key: k, dir: 1 })}
                       className={`px-2 py-1 rounded-lg text-[11px] transition ${sort.key === k ? "bg-white/15 text-white font-bold" : "text-zinc-500 hover:text-zinc-300"}`}>
-                      {label}{sort.key === k ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
+                      {t(key)}{sort.key === k ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
                     </button>
                   ))}
                   <ArrowDownUp className="w-3.5 h-3.5 text-zinc-600" />
@@ -570,23 +662,23 @@ export default function App() {
 
               <div className="flex-1 min-h-0">
                 {filtered.length === 0 ? (
-                  <p className="text-zinc-600 text-sm mt-8 text-center">لا توجد عناصر مطابقة</p>
+                  <p className="text-zinc-600 text-sm mt-8 text-center">{t("noMatch")}</p>
                 ) : folderMode === "grid" ? (
                   <div className="h-full overflow-auto p-4">
                     <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-2">
-                      {filtered.map((c) => {
-                        const t: FileType = c.isDir ? "folder" : typeOfFile(c.ext);
-                        const isImg = t === "image";
+                      {filtered.map((c, i) => {
+                        const ft: FileType = c.isDir ? "folder" : typeOfFile(c.ext);
+                        const isImg = ft === "image";
                         return (
-                          <button key={c.path} data-idx={activeIdx} onClick={() => openPath(c.path)}
-                            className="flex flex-col items-center gap-2 p-3 rounded-xl border border-transparent hover:bg-white/5 hover:border-white/10 transition text-center"
+                          <button key={c.path} data-idx={i} onClick={() => openPath(c.path)}
+                            className={`flex flex-col items-center gap-2 p-3 rounded-xl border transition text-center ${i === activeIdx ? "bg-violet-600/20 border-violet-400/50" : "border-transparent hover:bg-white/5 hover:border-white/10"}`}
                             style={{ contentVisibility: "auto", containIntrinsicSize: "110px" }}>
                             {isImg ? (
                               <div className="w-full h-16 rounded-lg overflow-hidden bg-sky-500/20 flex items-center justify-center">
-                                <img src={fastlockUrl(c.path)} alt="" loading="lazy" className="w-full h-full object-cover" />
+                                <Thumb path={c.path} />
                               </div>
                             ) : (
-                              <FileGlyph type={t} ext={c.ext} />
+                              <FileGlyph type={ft} ext={c.ext} />
                             )}
                             <span className="text-[11px] leading-tight text-center break-all line-clamp-2 text-zinc-200" dir="ltr">{c.name}</span>
                             <span className="text-[9px] text-zinc-500 mono">{c.isDir ? "" : formatBytes(c.sizeBytes)}</span>
@@ -600,15 +692,15 @@ export default function App() {
                     items={filtered}
                     rowH={40}
                     className="h-full overflow-auto py-1"
-                    emptyText="لا توجد عناصر مطابقة"
+                    emptyText={t("noMatch")}
                     renderRow={(c, i) => {
-                      const t: FileType = c.isDir ? "folder" : typeOfFile(c.ext);
+                      const ft: FileType = c.isDir ? "folder" : typeOfFile(c.ext);
                       return (
                         <div key={c.path} data-idx={i} onClick={() => openPath(c.path)}
                           className={`h-10 flex items-center gap-3 px-4 mx-1 rounded-lg cursor-pointer ${i === activeIdx ? "bg-violet-600/30 border border-violet-400/40" : "hover:bg-white/5 border border-transparent"}`}>
-                          <FileGlyph type={t} ext={c.ext} size="sm" />
+                          <FileGlyph type={ft} ext={c.ext} size="sm" />
                           <span className="text-sm text-zinc-200 truncate flex-1" dir="ltr">{c.name}</span>
-                          <span className="text-[11px] text-zinc-500 w-24 shrink-0">{TYPE_LABEL[t]}</span>
+                          <span className="text-[11px] text-zinc-500 w-24 shrink-0">{TYPE_LABEL[ft]}</span>
                           <span className="text-[11px] text-zinc-500 mono w-20 text-right shrink-0">{c.isDir ? "—" : formatBytes(c.sizeBytes)}</span>
                           <span className="text-[11px] text-zinc-600 w-32 text-right shrink-0 hidden lg:block" dir="ltr">{c.isDir ? "" : formatDate(c.modified)}</span>
                         </div>
@@ -618,27 +710,25 @@ export default function App() {
                 )}
               </div>
               <div className="px-4 py-1.5 bg-white/5 border-t border-white/10 text-[11px] text-zinc-500">
-                {filtered.length} عنصر معروض من {children.length}
-                {activeIdx >= 0 && filtered[activeIdx] && <span className="text-violet-300 mr-2">— Enter للفتح</span>}
+                {filtered.length} {t("shownOf")} {children.length}
+                {activeIdx >= 0 && filtered[activeIdx] && <span className="text-violet-300 mr-2">{t("pressEnter")}</span>}
               </div>
             </div>
           )}
 
           {view === "home" && (
             <div className="flex-1 min-w-0 overflow-auto p-6">
-              {/* Drop zone */}
               <div className={`rounded-3xl border-2 border-dashed transition ${drag ? "border-violet-400 bg-violet-500/10" : "border-white/15 bg-white/[.03]"} p-10 text-center`}>
                 <div className="w-16 h-16 mx-auto rounded-2xl bg-violet-600/20 border border-violet-400/30 flex items-center justify-center"><Upload className="w-8 h-8 text-violet-300" /></div>
-                <p className="text-white font-bold text-lg mt-4">اسحب أي ملف هنا للمعاينة الفورية</p>
-                <p className="text-zinc-400 text-sm mt-1">أو اختر ملفاً / مجلداً من الأزرار بالأعلى</p>
+                <p className="text-white font-bold text-lg mt-4">{t("dropTitle")}</p>
+                <p className="text-zinc-400 text-sm mt-1">{t("dropSub")}</p>
                 <div className="flex justify-center gap-3 mt-5">
-                  <button onClick={openFileDialog} className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-sm">فتح ملف</button>
-                  <button onClick={openFolderDialog} className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold">فتح مجلد</button>
+                  <button onClick={openFileDialog} className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-sm">{t("openFile")}</button>
+                  <button onClick={openFolderDialog} className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold">{t("openFolder")}</button>
                 </div>
               </div>
 
-              {/* Quick access tiles */}
-              <p className="text-zinc-400 font-bold text-xs mt-6 mb-3">الأماكن السريعة</p>
+              <p className="text-zinc-400 font-bold text-xs mt-6 mb-3">{t("quickPlaces")}</p>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
                 {specials.map((s) => (
                   <button key={s.path} onClick={() => openPath(s.path)} className="flex items-center gap-3 p-3 rounded-2xl bg-white/[.04] hover:bg-white/10 border border-white/10 transition text-right">
@@ -648,10 +738,9 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Recent files */}
-              <p className="text-zinc-400 font-bold text-xs mt-6 mb-3">الملفات الأخيرة</p>
+              <p className="text-zinc-400 font-bold text-xs mt-6 mb-3">{t("recents")}</p>
               {recents.length === 0 ? (
-                <p className="text-zinc-600 text-sm">لا توجد ملفات بعد — افتح ملفاً لبدء المعاينة.</p>
+                <p className="text-zinc-600 text-sm">{t("noFilesYet")}</p>
               ) : (
                 <div className="space-y-1">
                   {recents.map((p) => {
@@ -674,7 +763,7 @@ export default function App() {
       {/* Drag overlay */}
       {drag && (
         <div className="fixed inset-0 z-50 bg-violet-600/20 backdrop-blur-sm flex items-center justify-center pointer-events-none">
-          <div className="text-white font-black text-2xl flex items-center gap-3"><Upload className="w-8 h-8" /> أفلت الملف للمعاينة الفورية</div>
+          <div className="text-white font-black text-2xl flex items-center gap-3"><Upload className="w-8 h-8" /> {t("dropTitle")}</div>
         </div>
       )}
 

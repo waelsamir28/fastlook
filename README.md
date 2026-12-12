@@ -49,9 +49,28 @@ recents, and file-type associations ("Open with ALG-FASTLOCK").
   - optional **manual update check** (never runs by itself — offline-safe)
   - **Single-instance** — a second launch focuses the running window
   - Global shortcut **Ctrl + Alt + Space** to show/hide the window
+- **v1.3.0 — quick preview, settings, themes**
+  - **Global Space-bar quick preview (مسطرة)** — select any file in Windows
+    Explorer and press **Space**: a floating preview window opens instantly,
+    even while the app is closed (it keeps running in the tray). One preview
+    at a time, graceful fallback if the hook can't load.
+  - **Floating preview window** (frameless, always-on-top, drag anywhere):
+    images with zoom, video/audio, PDF, text — **← → navigate** between
+    sibling files, **pin on top**, adjustable **opacity**, drag & drop a file
+    onto it, and its position/size is remembered. Five visual templates
+    (glass / minimal / neon / sepia / matte).
+  - **Close → tray**: closing the window keeps the app running in the
+    background (configurable: tray / hide / real quit).
+  - **Full settings screen** — day/night (auto) mode, 6 accent colors,
+    Arabic/English interface, close behavior, start with Windows, focus mode,
+    floating-window template, **export/import settings** (JSON), restore
+    defaults, clear recents/session data, and the **event log viewer**.
+  - **Image thumbnail cache** in the folder grid, **copy preview as image**,
+    and a **focus mode** (Ctrl+B) that hides the sidebar.
 - **Builds**: NSIS installer + **portable EXE** (runs without installing)
-- **Tests**: `npm test` — 24 automated tests cover the IPC bridge contract and
-  the archive/office engines (run in CI before every build)
+- **Tests**: `npm test` — 28 automated tests cover the IPC bridge contract,
+  the archive/office engines and the settings/logger modules (run in CI
+  before every build)
 
 ## Project layout
 
@@ -68,6 +87,10 @@ electron/
   ├─ preload.cjs         Secure bridge to the renderer
   ├─ archives.cjs        Archive engine (libarchive WASM + fzstd) — unit-tested
   ├─ office.cjs          DOCX/XLSX/PPTX parsers (mammoth / SheetJS / OOXML)
+  ├─ settings.cjs        Persistent settings store (userData/settings.json)
+  ├─ logger.cjs          File + ring-buffer event log (log:tail IPC)
+  ├─ space-hook.cjs      Global Space-bar preview (uiohook-napi + PowerShell)
+  ├─ explorer-helper.ps1 Reads the selected file in the foreground Explorer
   └─ icon.ico            Tray icon
 tests/                   node:test suite + binary fixtures (zip/7z/rar/zst/office)
 electron-builder.yml     Packaging / installer / portable / publish configuration

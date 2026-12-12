@@ -1,11 +1,15 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, globalShortcut, protocol, Notification } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, globalShortcut, protocol, Notification, nativeImage, clipboard } = require("electron");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { execFile } = require("child_process");
 const archives = require("./archives.cjs");
 const office = require("./office.cjs");
+const settings = require("./settings.cjs");
+const logger = require("./logger.cjs");
+const spaceHook = require("./space-hook.cjs");
 
 // Allow the renderer to load local files through a privileged custom scheme.
 protocol.registerSchemesAsPrivileged([
@@ -22,9 +26,19 @@ let tray = null;
 let pendingOpenPath = null;
 /** @type {string[]} */
 let recents = [];
+/** @type {Electron.BrowserWindow | null} */
+let floatingWindow = null;
+let isQuitting = false;
 
 const RECENTS_FILE = path.join(app.getPath("userData"), "recents.json");
 const ICON = path.join(__dirname, "icon.ico");
+
+function userData() {
+  return app.getPath("userData");
+}
+function userSettings() {
+  return settings.load(userData());
+}
 
 function loadRecents() {
   try {
@@ -137,9 +151,121 @@ function createWindow() {
     }
   });
 
+  // Close behavior (setting): tray (default) / hide / quit — keeps the app
+  // resident so the Space quick-preview works even when "closed".
+  mainWindow.on("close", (e) => {
+    if (isQuitting) return;
+    const behavior = userSettings().closeBehavior || "tray";
+    if (behavior === "quit") return;
+    e.preventDefault();
+    mainWindow.hide();
+    try {
+      if (behavior === "tray" && tray) tray.setVisible(true);
+      if (behavior === "hide" && tray) tray.setVisible(false);
+    } catch { /* ignore */ }
+    logger.log("info", `window hidden (closeBehavior=${behavior})`);
+  });
+
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
+}
+
+// ----------------------------------------------------------------------------
+// Floating preview window — a separate frameless, always-on-top window
+// (theme templates, pin, opacity, remembered geometry). Loads the same bundle
+// with #float, which renders the dedicated FloatingApp root.
+// ----------------------------------------------------------------------------
+function saveFloatGeom() {
+  if (!floatingWindow || floatingWindow.isDestroyed()) return;
+  try {
+    const b = floatingWindow.getBounds();
+    settings.set(userData(), { floatPos: { x: b.x, y: b.y, w: b.width, h: b.height } });
+  } catch { /* ignore */ }
+}
+
+function createFloatingWindow() {
+  if (floatingWindow && !floatingWindow.isDestroyed()) return floatingWindow;
+  const s = userSettings();
+  floatingWindow = new BrowserWindow({
+    width: (s.floatPos && s.floatPos.w) || 460,
+    height: (s.floatPos && s.floatPos.h) || 560,
+    minWidth: 320,
+    minHeight: 260,
+    show: false,
+    frame: false,
+    resizable: true,
+    skipTaskbar: true,
+    alwaysOnTop: !!s.floatPin,
+    backgroundColor: "#101018",
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      preload: path.join(__dirname, "preload.cjs"),
+    },
+  });
+  try {
+    floatingWindow.setAlwaysOnTop(!!s.floatPin, "screen-saver");
+    if (s.floatPos && Number.isFinite(s.floatPos.x)) {
+      floatingWindow.setBounds({ x: s.floatPos.x, y: s.floatPos.y, width: s.floatPos.w, height: s.floatPos.h });
+    } else {
+      floatingWindow.center();
+    }
+    floatingWindow.setOpacity(Math.min(1, Math.max(0.4, Number(s.floatOpacity) || 0.97)));
+  } catch { /* ignore */ }
+  floatingWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"), { hash: "float" });
+  floatingWindow.once("ready-to-show", () => {
+    if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.show();
+  });
+  floatingWindow.on("moved", saveFloatGeom);
+  floatingWindow.on("resized", saveFloatGeom);
+  floatingWindow.on("closed", () => {
+    floatingWindow = null;
+  });
+  logger.log("info", "floating window created");
+  return floatingWindow;
+}
+
+function siblingsOf(p) {
+  try {
+    const dir = path.dirname(p);
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => path.join(dir, e.name));
+  } catch {
+    return [];
+  }
+}
+
+function showFloating(p) {
+  if (!p) return false;
+  try {
+    const win = createFloatingWindow();
+    const payload = { path: p, siblings: siblingsOf(p) };
+    const send = () => {
+      if (!win || win.isDestroyed()) return;
+      win.webContents.send("float-open", payload);
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    };
+    if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
+    else send();
+    return true;
+  } catch (err) {
+    logger.log("error", "showFloating: " + err.message);
+    return false;
+  }
+}
+
+function broadcastSettings(next) {
+  try {
+    if (floatingWindow && !floatingWindow.isDestroyed()) {
+      floatingWindow.webContents.send("settings-changed", next);
+    }
+  } catch { /* ignore */ }
 }
 
 // ----------------------------------------------------------------------------
@@ -164,8 +290,25 @@ function buildTrayMenu() {
     click: () => toggleWindow(),
   });
   template.push({ label: "فحص التحديثات...", click: () => runUpdateCheck() });
+  template.push({
+    label: "الإعدادات",
+    click: () => {
+      if (mainWindow) {
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send("open-settings");
+      }
+    },
+  });
   template.push({ type: "separator" });
-  template.push({ label: "خروج", click: () => app.quit() });
+  template.push({
+    label: "خروج",
+    click: () => {
+      isQuitting = true;
+      try { if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.destroy(); } catch { /* ignore */ }
+      app.quit();
+    },
+  });
   return Menu.buildFromTemplate(template);
 }
 
@@ -475,6 +618,160 @@ async function runUpdateCheck() {
 }
 ipcMain.handle("updates:check", () => runUpdateCheck());
 
+// ---------------------------------------------------------------------------
+// Floating preview window
+// ---------------------------------------------------------------------------
+ipcMain.handle("float:show", (_e, p) => showFloating(p));
+ipcMain.handle("float:close", () => {
+  if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.close();
+  return true;
+});
+ipcMain.handle("float:pin", (_e, on) => {
+  settings.set(userData(), { floatPin: !!on });
+  if (floatingWindow && !floatingWindow.isDestroyed()) {
+    try { floatingWindow.setAlwaysOnTop(!!on, "screen-saver"); } catch { /* ignore */ }
+  }
+  return !!on;
+});
+ipcMain.handle("float:opacity", (_e, v) => {
+  const val = Math.min(1, Math.max(0.4, Number(v) || 0.97));
+  settings.set(userData(), { floatOpacity: val });
+  if (floatingWindow && !floatingWindow.isDestroyed()) {
+    try { floatingWindow.setOpacity(val); } catch { /* ignore */ }
+  }
+  return val;
+});
+ipcMain.handle("float:navigate", (_e, currentPath, dir) => {
+  const sibs = siblingsOf(currentPath);
+  const idx = sibs.indexOf(currentPath);
+  const next = sibs[idx + (dir === "prev" ? -1 : 1)];
+  if (!next) return null;
+  const payload = { path: next, siblings: sibs };
+  try {
+    if (floatingWindow && !floatingWindow.isDestroyed()) {
+      floatingWindow.webContents.send("float-open", payload);
+    }
+  } catch { /* ignore */ }
+  return payload;
+});
+
+// ---------------------------------------------------------------------------
+// Settings store (theme / accent / language / behavior / integrations)
+// ---------------------------------------------------------------------------
+function applySideEffects(next, patch) {
+  if (!patch) return;
+  if ("spacePreview" in patch) spaceHook.setEnabled(!!next.spacePreview);
+  if ("startup" in patch) setStartup(!!next.startup);
+  if ("floatPin" in patch && floatingWindow && !floatingWindow.isDestroyed()) {
+    try { floatingWindow.setAlwaysOnTop(!!next.floatPin, "screen-saver"); } catch { /* ignore */ }
+  }
+  if ("floatOpacity" in patch && floatingWindow && !floatingWindow.isDestroyed()) {
+    try { floatingWindow.setOpacity(Math.min(1, Math.max(0.4, Number(next.floatOpacity) || 0.97))); } catch { /* ignore */ }
+  }
+}
+
+ipcMain.handle("settings:get", () => userSettings());
+ipcMain.handle("settings:set", (_e, patch) => {
+  const next = settings.set(userData(), patch || {});
+  applySideEffects(next, patch);
+  broadcastSettings(next);
+  logger.log("info", "settings updated: " + Object.keys(patch || {}).join(","));
+  return next;
+});
+ipcMain.handle("settings:export", async () => {
+  try {
+    const opts = { defaultPath: "fastlock-settings.json", filters: [{ name: "JSON", extensions: ["json"] }] };
+    const r = mainWindow ? await dialog.showSaveDialog(mainWindow, opts) : await dialog.showSaveDialog(opts);
+    if (r.canceled || !r.filePath) return null;
+    fs.writeFileSync(r.filePath, settings.exportTo(userData()), "utf-8");
+    return r.filePath;
+  } catch {
+    return null;
+  }
+});
+ipcMain.handle("settings:import", async () => {
+  try {
+    const opts = { properties: ["openFile"], filters: [{ name: "JSON", extensions: ["json"] }] };
+    const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
+    if (r.canceled || !r.filePaths.length) return null;
+    const next = settings.importFrom(userData(), fs.readFileSync(r.filePaths[0], "utf-8"));
+    applySideEffects(next, next);
+    broadcastSettings(next);
+    return next;
+  } catch (err) {
+    return { error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle("settings:reset", () => {
+  const next = settings.reset(userData());
+  applySideEffects(next, { spacePreview: true, startup: true, floatPin: true, floatOpacity: true });
+  broadcastSettings(next);
+  return next;
+});
+
+// Windows "run at startup" (HKCU Run key — no admin required).
+async function setStartup(enable) {
+  if (process.platform !== "win32") return false;
+  const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+  const exe = app.isPackaged
+    ? `"${process.execPath}"`
+    : `"${process.execPath}" "${app.getAppPath()}"`;
+  if (enable) return regExec(["add", key, "/v", "ALG-FASTLOCK", "/t", "REG_SZ", "/d", exe, "/f"]);
+  return regExec(["delete", key, "/v", "ALG-FASTLOCK", "/f"]);
+}
+ipcMain.handle("startup:set", (_e, enable) => setStartup(!!enable));
+
+// ---------------------------------------------------------------------------
+// Thumbnails (item: cached image previews for the folder grid)
+// ---------------------------------------------------------------------------
+ipcMain.handle("fs:thumb", async (_e, p) => {
+  try {
+    const st = fs.statSync(p);
+    if (!st.isFile()) return null;
+    const cacheDir = path.join(userData(), "thumbs");
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const key = crypto.createHash("sha1").update(`${p}|${st.mtimeMs}|${st.size}`).digest("hex");
+    const cacheFile = path.join(cacheDir, key + ".png");
+    if (fs.existsSync(cacheFile)) {
+      return "data:image/png;base64," + fs.readFileSync(cacheFile).toString("base64");
+    }
+    const img = await nativeImage.createThumbnailFromPath(p, { width: 320, height: 320 });
+    if (!img || img.isEmpty()) return null;
+    const buf = img.toPNG();
+    fs.writeFileSync(cacheFile, buf);
+    return "data:image/png;base64," + buf.toString("base64");
+  } catch {
+    return null;
+  }
+});
+
+// Copy the current preview as a PNG to the clipboard (item: نسخ المعاينة كصورة)
+ipcMain.handle("app:capture", async (_e, which) => {
+  try {
+    const win = which === "float" && floatingWindow && !floatingWindow.isDestroyed()
+      ? floatingWindow
+      : mainWindow;
+    if (!win) return false;
+    const img = await win.webContents.capturePage();
+    clipboard.writeImage(img);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+// Privacy: wipe the recents list
+ipcMain.handle("recent:clear", () => {
+  recents = [];
+  saveRecents();
+  refreshTray();
+  try { app.clearRecentDocuments(); } catch { /* ignore */ }
+  return true;
+});
+
+// Log viewer (Settings -> diagnostics)
+ipcMain.handle("log:tail", (_e, n) => logger.tail(Number(n) || 120));
+
 ipcMain.handle("shell:open", (_e, p) => shell.openPath(p));
 ipcMain.handle("shell:showItem", (_e, p) => shell.showItemInFolder(p));
 
@@ -529,9 +826,24 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     protocol.registerBufferProtocol("fastlock", handleFastlock);
+    logger.init(userData());
+    logger.log("info", `ALG-FASTLOCK v${app.getVersion()} starting`);
     loadRecents();
     createWindow();
     setupTray();
+
+    // Global Space-bar quick preview (works even while the window is hidden).
+    try {
+      const s = userSettings();
+      spaceHook.start({
+        enable: s.spacePreview && process.platform === "win32",
+        callback: (p) => showFloating(p),
+        logger: (lvl, msg) => logger.log(lvl === "warn" ? "warn" : lvl === "error" ? "error" : "info", msg),
+      });
+      if (s.startup) setStartup(true);
+    } catch (err) {
+      logger.log("warn", "space hook init: " + err.message);
+    }
 
     try {
       globalShortcut.register("CommandOrControl+Alt+Space", toggleWindow);
@@ -552,6 +864,11 @@ if (!gotLock) {
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
+  });
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+    try { spaceHook.stop(); } catch { /* ignore */ }
   });
 
   app.on("window-all-closed", () => {

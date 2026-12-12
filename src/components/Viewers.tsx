@@ -6,6 +6,7 @@ import {
   Search, Download, ShieldCheck, Check, X, Eye, Plus, Minus, Sun, Moon, Wheat,
 } from "lucide-react";
 import { formatBytes, TYPE_LABEL, type FileType, type VFile } from "../data";
+import { t } from "../i18n";
 
 /* Shared glyph used by the file grid and folder browser. */
 export function FileGlyph({ type, ext, size = "md" }: { type: FileType; ext?: string; size?: "sm" | "md" | "lg" }) {
@@ -99,12 +100,12 @@ function highlightLine(line: string): React.ReactNode[] {
   });
 }
 
-/* ---------- Text / code viewer with reading mode (item 5) ---------- */
+/* ---------- Text / code viewer with reading mode ---------- */
 type ReadTheme = "dark" | "light" | "sepia";
-const READ_THEMES: Record<ReadTheme, { bg: string; fg: string; num: string; label: string; icon: React.ReactNode }> = {
-  dark: { bg: "#1e1e2e", fg: "text-zinc-200", num: "text-zinc-600", label: "غامق", icon: <Moon className="w-3.5 h-3.5" /> },
-  light: { bg: "#f7f7f5", fg: "text-slate-800", num: "text-slate-400", label: "فاتح", icon: <Sun className="w-3.5 h-3.5" /> },
-  sepia: { bg: "#f4ead7", fg: "text-[#4a3f30]", num: "text-[#a89778]", label: "بيج", icon: <Wheat className="w-3.5 h-3.5" /> },
+const READ_THEMES: Record<ReadTheme, { bg: string; fg: string; num: string; labelKey: string; icon: React.ReactNode }> = {
+  dark: { bg: "#1e1e2e", fg: "text-zinc-200", num: "text-zinc-600", labelKey: "dark", icon: <Moon className="w-3.5 h-3.5" /> },
+  light: { bg: "#f7f7f5", fg: "text-slate-800", num: "text-slate-400", labelKey: "light", icon: <Sun className="w-3.5 h-3.5" /> },
+  sepia: { bg: "#f4ead7", fg: "text-[#4a3f30]", num: "text-[#a89778]", labelKey: "sepia", icon: <Wheat className="w-3.5 h-3.5" /> },
 };
 
 export function CodeViewer({
@@ -115,23 +116,21 @@ export function CodeViewer({
   const isJson = file.ext === "JSON";
   const [theme, setTheme] = useState<ReadTheme>("dark");
   const th = READ_THEMES[theme];
-  const plain = theme !== "dark"; // reading mode renders plain text (no dark-palette highlight)
+  const plain = theme !== "dark";
   return (
     <div className="h-full flex flex-col" style={{ background: th.bg }}>
       <div className="flex items-center gap-2 px-4 py-2 bg-black/30 border-b border-white/10 shrink-0" dir="ltr">
         <Code2 className="w-4 h-4 text-violet-400" />
-        <span className="text-xs text-zinc-300 mono">{file.ext || "TEXT"} • {lines.length} سطر • UTF-8</span>
+        <span className="text-xs text-zinc-300 mono">{file.ext || "TEXT"} • {lines.length} {t("lines")} • UTF-8</span>
         <div className="ml-auto flex items-center gap-1.5">
-          {/* font size */}
-          <button onClick={() => setFontSize((s) => Math.max(9, s - 1))} title="تصغير الخط (Ctrl -)" className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><Minus className="w-3.5 h-3.5" /></button>
+          <button onClick={() => setFontSize((s) => Math.max(9, s - 1))} title={t("fontSmaller")} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><Minus className="w-3.5 h-3.5" /></button>
           <span className="text-[10px] text-zinc-400 w-7 text-center mono">{fontSize}</span>
-          <button onClick={() => setFontSize((s) => Math.min(30, s + 1))} title="تكبير الخط (Ctrl +)" className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><Plus className="w-3.5 h-3.5" /></button>
+          <button onClick={() => setFontSize((s) => Math.min(30, s + 1))} title={t("fontBigger")} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><Plus className="w-3.5 h-3.5" /></button>
           <div className="w-px h-4 bg-white/15 mx-1" />
-          {/* reading themes */}
           {(Object.keys(READ_THEMES) as ReadTheme[]).map((k) => (
             <button key={k} onClick={() => setTheme(k)}
               className={`flex items-center gap-1 text-[10px] px-2 py-1 rounded-lg border transition ${theme === k ? "bg-violet-500/30 border-violet-400/50 text-violet-200" : "bg-white/5 border-white/10 text-zinc-400 hover:bg-white/10"}`}>
-              {READ_THEMES[k].icon} {READ_THEMES[k].label}
+              {READ_THEMES[k].icon} {t(READ_THEMES[k].labelKey)}
             </button>
           ))}
         </div>
@@ -139,8 +138,8 @@ export function CodeViewer({
       <div className="flex-1 overflow-auto py-3 min-w-max" style={{ fontSize }}>
         {lines.map((line, i) => (
           <div key={i} className="flex hover:bg-black/5 px-0">
-            <span className={`w-12 shrink-0 text-right pr-4 ${th.num} text-[11px] leading-6 select-none mono`} style={{ lineHeight: "1.7" }}>{i + 1}</span>
-            <span className={`pl-4 leading-6 mono whitespace-pre ${th.fg}`} style={{ lineHeight: "1.7" }}>
+            <span className={`w-12 shrink-0 text-right pr-4 ${th.num} text-[11px] select-none mono`} style={{ lineHeight: "1.7" }}>{i + 1}</span>
+            <span className={`pl-4 mono whitespace-pre ${th.fg}`} style={{ lineHeight: "1.7" }}>
               {isCsv || isJson || plain ? line : highlightLine(line)}
             </span>
           </div>
@@ -150,7 +149,7 @@ export function CodeViewer({
   );
 }
 
-/* ---------- Image Viewer (real local file via fastlock://) ---------- */
+/* ---------- Image Viewer ---------- */
 export function ImageViewer({ file }: { file: VFile }) {
   const [zoom, setZoom] = useState(100);
   const [fit, setFit] = useState(true);
@@ -164,7 +163,7 @@ export function ImageViewer({ file }: { file: VFile }) {
         <span className="text-xs text-zinc-300 mono w-12 text-center">{zoom}%</span>
         <button onClick={() => setZoom((z) => Math.min(300, z + 25))} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><ZoomIn className="w-4 h-4" /></button>
         <div className="w-px h-5 bg-white/15 mx-2" />
-        <button onClick={() => { setZoom(100); setFit((f) => !f); }} className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"><Maximize2 className="w-3.5 h-3.5" /> {fit ? "ملاءمة" : "حقيقي"}</button>
+        <button onClick={() => { setZoom(100); setFit((f) => !f); }} className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"><Maximize2 className="w-3.5 h-3.5" /> {fit ? t("fit") : t("actual")}</button>
         <button onClick={() => setZoom(100)} className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300"><RotateCcw className="w-4 h-4" /></button>
         <span className="text-[11px] text-zinc-500 mr-3 mono" dir="ltr">{file.size}</span>
       </div>
@@ -173,7 +172,7 @@ export function ImageViewer({ file }: { file: VFile }) {
 }
 
 /* ---------- PDF Viewer — Chromium's built-in viewer has page navigation,
-     zoom and text search (Ctrl+F); we add fullscreen (item 3). ---------- */
+     zoom and text search (Ctrl+F); we add fullscreen. ---------- */
 export function PdfViewer({ file }: { file: VFile }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [full, setFull] = useState(false);
@@ -187,13 +186,13 @@ export function PdfViewer({ file }: { file: VFile }) {
     else wrapRef.current?.requestFullscreen().catch(() => {});
   };
   return (
-    <div ref={wrapRef} className={`h-full flex flex-col bg-zinc-800 ${full ? "" : ""}`}>
+    <div ref={wrapRef} className="h-full flex flex-col bg-zinc-800">
       <div className="flex items-center gap-2 px-4 py-2 bg-black/40 border-b border-white/10 text-xs text-zinc-300">
         <FileText className="w-4 h-4 text-red-400" />
         <span className="mono truncate" dir="ltr">{file.name}</span>
-        <span className="text-[10px] text-zinc-500 mx-2 hidden sm:inline">تنقّل الصفحات والبحث (Ctrl+F) من شريط PDF</span>
+        <span className="text-[10px] text-zinc-500 mx-2 hidden sm:inline">{t("pdfHint")}</span>
         <button onClick={toggleFull} className="ml-auto flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px]">
-          <Maximize2 className="w-3.5 h-3.5" /> {full ? "خروج من ملء الشاشة" : "ملء الشاشة"}
+          <Maximize2 className="w-3.5 h-3.5" /> {full ? t("exitFullscreen") : t("fullscreen")}
         </button>
         <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-400/30">PDF</span>
       </div>
@@ -202,7 +201,7 @@ export function PdfViewer({ file }: { file: VFile }) {
   );
 }
 
-/* ---------- Media Viewer (real playback via fastlock://) ---------- */
+/* ---------- Media Viewer ---------- */
 export function MediaViewer({ file }: { file: VFile }) {
   const isAudio = file.type === "audio";
   return (
@@ -230,12 +229,12 @@ export function MediaViewer({ file }: { file: VFile }) {
   );
 }
 
-/* ---------- Office viewer (item 4): DOCX / XLSX / PPTX ---------- */
+/* ---------- Office viewer: DOCX / XLSX / PPTX ---------- */
 export function OfficeViewer({ file }: { file: VFile }) {
   const o = file.office;
   const [sheetIdx, setSheetIdx] = useState(0);
   if (!o) return <FallbackViewer file={file} />;
-  const kindLabel = o.kind === "docx" ? "مستند Word" : o.kind === "xlsx" ? "جدول Excel" : "عرض تقديمي";
+  const kindLabel = o.kind === "docx" ? t("wordDoc") : o.kind === "xlsx" ? t("sheet") : t("slides");
   return (
     <div className="h-full flex flex-col bg-[#14141c]">
       <div className="flex items-center gap-2 px-4 py-2 bg-black/40 border-b border-white/10 text-xs text-zinc-300 shrink-0">
@@ -277,17 +276,17 @@ export function OfficeViewer({ file }: { file: VFile }) {
             </table>
           )}
           {o.sheets[sheetIdx]?.truncated && (
-            <p className="text-slate-400 text-[11px] p-3">… تم اقتطاع العرض بعد 5000 صف</p>
+            <p className="text-slate-400 text-[11px] p-3">{t("truncatedRows")}</p>
           )}
         </div>
       )}
 
       {o.kind === "pptx" && (
         <div className="flex-1 overflow-auto p-6 space-y-4">
-          {o.slides.length === 0 && <p className="text-zinc-500 text-sm text-center mt-8">لا يوجد نص في هذا العرض.</p>}
+          {o.slides.length === 0 && <p className="text-zinc-500 text-sm text-center mt-8">{t("noSlideText")}</p>}
           {o.slides.map((s) => (
             <div key={s.n} className="bg-white/[.04] border border-white/10 rounded-2xl p-5">
-              <p className="text-[11px] font-black text-orange-400 mb-2">شريحة {s.n}</p>
+              <p className="text-[11px] font-black text-orange-400 mb-2">{t("slide")} {s.n}</p>
               <p className="text-zinc-200 text-sm leading-7 whitespace-pre-wrap">{s.text || "—"}</p>
             </div>
           ))}
@@ -297,16 +296,15 @@ export function OfficeViewer({ file }: { file: VFile }) {
   );
 }
 
-/* ---------- Archive viewer — search, integrity check (9), CSV export (8),
-     selection + extraction (6), inline preview of entries (2), all
-     virtualized (14). ---------- */
+/* ---------- Archive viewer — search, integrity check, CSV export,
+     selection + extraction, inline preview of entries, virtualized. ---------- */
 export function ArchiveViewer({
   file, onPreviewEntry, toast, notify,
 }: {
   file: VFile;
   onPreviewEntry: (entryName: string) => void;
   toast: (m: string) => void;
-  notify: (t: string, b: string) => void;
+  notify: (t1: string, t2: string) => void;
 }) {
   const entries = file.archiveEntries || [];
   const [q, setQ] = useState("");
@@ -324,7 +322,7 @@ export function ArchiveViewer({
       <div className="h-full flex flex-col items-center justify-center bg-[#1c1c26] p-8 text-center">
         <div className="w-20 h-20 rounded-2xl bg-yellow-500/20 border border-yellow-400/30 flex items-center justify-center"><Archive className="w-10 h-10 text-yellow-400" /></div>
         <p className="text-white font-bold mt-5" dir="ltr">{file.name}</p>
-        <p className="text-zinc-400 text-sm mt-2 max-w-sm">تعذّرت قراءة محتويات هذا الأرشيف (قد يكون تالفاً أو مشفراً). استخدم «فتح بالبرنامج الافتراضي» لاستخراجه.</p>
+        <p className="text-zinc-400 text-sm mt-2 max-w-sm">{t("archiveEmpty")}</p>
       </div>
     );
   }
@@ -342,13 +340,13 @@ export function ArchiveViewer({
     setChecking(true);
     setCheck(null);
     try {
-      const r = await fl().checkArchiveIntegrity(file.id);
+      const r = await window.fastlock.checkArchiveIntegrity(file.id);
       setCheck(r);
-      if (r.failed.length === 0) toast(`فحص سلامة: كل العناصر سليمة (${r.ok}/${r.total})`);
-      else toast(`فشل فحص ${r.failed.length} من ${r.total} عنصر`);
-      notify("فحص سلامة الأرشيف", r.failed.length === 0 ? `${file.name} — سليم (${r.ok} عنصر)` : `${file.name} — ${r.failed.length} عنصر تالف`);
+      if (r.failed.length === 0) toast(`${t("integrityOk")} (${r.ok}/${r.total})`);
+      else toast(`${t("integrityFail")} ${r.failed.length} ${t("integrityFailedCount")} ${r.total}`);
+      notify(t("checkIntegrity"), r.failed.length === 0 ? `${file.name} — ${r.ok}` : `${file.name} — ${r.failed.length}`);
     } catch (e: any) {
-      toast("تعذّر الفحص: " + (e?.message || e));
+      toast(t("checkFail") + " " + (e?.message || e));
     } finally {
       setChecking(false);
     }
@@ -357,10 +355,10 @@ export function ArchiveViewer({
   const exportList = async () => {
     try {
       const csv = "\uFEFF" + ["المسار,الحجم (بايت)", ...entries.map((e) => `"${e.name.replace(/"/g, '""')}",${e.size}`)].join("\r\n");
-      const saved = await fl().saveText(file.name.replace(/\.[^.]+$/, "") + "-contents.csv", csv);
-      if (saved) toast("تم حفظ قائمة المحتويات");
+      const saved = await window.fastlock.saveText(file.name.replace(/\.[^.]+$/, "") + "-contents.csv", csv);
+      if (saved) toast(t("exportedList"));
     } catch (e: any) {
-      toast("تعذّر الحفظ: " + (e?.message || e));
+      toast(t("exportFail") + " " + (e?.message || e));
     }
   };
 
@@ -368,14 +366,14 @@ export function ArchiveViewer({
     if (!sel.size || busy) return;
     setBusy(true);
     try {
-      const r = await fl().extractArchiveEntries(file.id, [...sel]);
+      const r = await window.fastlock.extractArchiveEntries(file.id, [...sel]);
       if (r.canceled) return;
-      const msg = `تم استخراج ${r.done} عنصر` + (r.failed?.length ? ` — فشل ${r.failed.length}` : "");
-      toast(msg + (r.dest ? ` إلى ${r.dest}` : ""));
-      notify("استخراج مكتمل", `${file.name} — ${msg}`);
+      const msg = `${t("extractDone")} ${r.done}` + (r.failed?.length ? ` — ${r.failed.length}` : "");
+      toast(msg);
+      notify(t("extract"), `${file.name} — ${msg}`);
       setSel(new Set());
     } catch (e: any) {
-      toast("تعذّر الاستخراج: " + (e?.message || e));
+      toast(t("extractFail") + " " + (e?.message || e));
     } finally {
       setBusy(false);
     }
@@ -396,25 +394,25 @@ export function ArchiveViewer({
           <div className="w-10 h-10 rounded-xl bg-yellow-500/20 border border-yellow-400/30 flex items-center justify-center"><Archive className="w-5 h-5 text-yellow-400" /></div>
           <div className="min-w-0">
             <p className="text-white font-bold text-sm truncate" dir="ltr">{file.name}</p>
-            <p className="text-zinc-500 text-xs">{entries.length} عنصر • {file.size}</p>
+            <p className="text-zinc-500 text-xs">{entries.length} {t("items")} • {file.size}</p>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
             <button onClick={runCheck} disabled={checking} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-300 text-[11px] font-bold transition disabled:opacity-50">
-              <ShieldCheck className="w-3.5 h-3.5" /> {checking ? "جارٍ الفحص..." : "فحص السلامة"}
+              <ShieldCheck className="w-3.5 h-3.5" /> {checking ? t("checking") : t("checkIntegrity")}
             </button>
             <button onClick={exportList} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-zinc-200 text-[11px] font-semibold transition">
-              <Download className="w-3.5 h-3.5" /> تصدير CSV
+              <Download className="w-3.5 h-3.5" /> {t("exportCsv")}
             </button>
             <button onClick={extractSelected} disabled={!sel.size || busy}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold transition disabled:opacity-40 disabled:cursor-not-allowed">
-              <Download className="w-3.5 h-3.5" /> {busy ? "جارٍ..." : `استخراج المحدد${sel.size ? ` (${sel.size})` : ""}`}
+              <Download className="w-3.5 h-3.5" /> {busy ? "…" : `${t("extractSelected")}${sel.size ? ` (${sel.size})` : ""}`}
             </button>
           </div>
         </div>
 
         <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5">
           <Search className="w-3.5 h-3.5 text-zinc-500" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ابحث داخل الأرشيف..."
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("archiveSearch")}
             className="bg-transparent outline-none text-xs text-white placeholder:text-zinc-600 w-full" />
           {q && <button onClick={() => setQ("")} className="text-zinc-500 hover:text-white"><X className="w-3.5 h-3.5" /></button>}
         </div>
@@ -424,8 +422,8 @@ export function ArchiveViewer({
             <div className="flex items-center gap-2 font-bold">
               {check.failed.length === 0 ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
               {check.failed.length === 0
-                ? `الأرشيف سليم — تم التحقق من ${check.ok} ملف${check.skipped ? ` (تخطّي ${check.skipped} كبير)` : ""}`
-                : `${check.failed.length} عنصر فشل فحصه من ${check.total}`}
+                ? `${t("integrityAllOk")} ${check.ok}${check.skipped ? ` (${check.skipped})` : ""}`
+                : `${check.failed.length} ${t("integrityFailedCount")} ${check.total}`}
               <button onClick={() => setCheck(null)} className="mr-auto text-current opacity-60 hover:opacity-100"><X className="w-3.5 h-3.5" /></button>
             </div>
             {check.failed.slice(0, 4).map((f) => (
@@ -440,7 +438,7 @@ export function ArchiveViewer({
         items={visible}
         rowH={36}
         className="flex-1 overflow-auto py-1"
-        emptyText="لا عناصر مطابقة للبحث"
+        emptyText={t("noMatch")}
         renderRow={(e) => {
           const isDir = e.name.endsWith("/");
           const name = e.name.replace(/\/$/, "");
@@ -452,7 +450,7 @@ export function ArchiveViewer({
               onClick={() => canPreview && onPreviewEntry(e.name)}>
               <button onClick={(ev) => { ev.stopPropagation(); toggleSel(e.name); }}
                 className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${checked ? "bg-violet-600 border-violet-500" : "border-zinc-600 hover:border-zinc-400"}`}
-                title="تحديد للاستخراج">
+                title={t("extractSelected")}>
                 {checked && <Check className="w-3 h-3 text-white" />}
               </button>
               {isDir ? <Folder className="w-4 h-4 text-yellow-400 shrink-0" /> : <File className="w-4 h-4 text-zinc-500 shrink-0" />}
@@ -464,17 +462,12 @@ export function ArchiveViewer({
         }}
       />
       <div className="shrink-0 px-4 py-1.5 bg-white/5 border-t border-white/10 text-[11px] text-zinc-500 flex items-center gap-3">
-        <span>{visible.length} عنصر معروض{q ? ` من ${entries.length}` : ""}</span>
-        {sel.size > 0 && <span className="text-violet-300">{sel.size} محدَّد</span>}
-        <span className="mr-auto text-zinc-600">اضغط العنصر لمعاينته فوراً</span>
+        <span>{visible.length} {t("entriesShown")}{q ? ` / ${entries.length}` : ""}</span>
+        {sel.size > 0 && <span className="text-violet-300">{sel.size} {t("selected")}</span>}
+        <span className="mr-auto text-zinc-600">{t("clickToPreview")}</span>
       </div>
     </div>
   );
-}
-
-// Small indirection so the viewer can call the bridge without importing App.
-function fl() {
-  return window.fastlock;
 }
 
 /* ---------- Fallback (design / unknown / unsupported office) ---------- */
@@ -484,7 +477,7 @@ export function FallbackViewer({ file }: { file: VFile }) {
       <div className="w-24 h-24 rounded-3xl bg-white/5 border border-white/10 flex items-center justify-center"><FileGlyph type={file.type} ext={file.ext} size="lg" /></div>
       <p className="text-white font-black text-xl mt-5" dir="ltr">{file.name}</p>
       <p className="text-zinc-400 text-sm mt-1">{TYPE_LABEL[file.type]} • {file.size}</p>
-      <p className="text-zinc-500 text-xs mt-4 max-w-sm">لا تتوفر معاينة مدمجة لهذا النوع. استخدم زر «فتح بالبرنامج الافتراضي» لفتحه في تطبيقه الأصلي.</p>
+      <p className="text-zinc-500 text-xs mt-4 max-w-sm">{t("fallbackNote")}</p>
     </div>
   );
 }
