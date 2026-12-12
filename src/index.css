@@ -23,6 +23,22 @@
 @keyframes pulseDot { 0%,100% { opacity:1 } 50% { opacity:.35 } }
 @keyframes toastIn { from { opacity:0; transform: translateX(20px) } to { opacity:1; transform: translateX(0) } }
 
+/* DOCX (mammoth) preview typography */
+.docx-preview { line-height: 1.9; font-size: 15px; }
+.docx-preview p { margin: .5em 0; }
+.docx-preview h1 { font-size: 1.7em; font-weight: 800; margin: .8em 0 .4em; }
+.docx-preview h2 { font-size: 1.4em; font-weight: 700; margin: .7em 0 .35em; }
+.docx-preview h3, .docx-preview h4, .docx-preview h5, .docx-preview h6 { font-size: 1.15em; font-weight: 700; margin: .6em 0 .3em; }
+.docx-preview ul, .docx-preview ol { padding-right: 1.6em; margin: .5em 0; }
+.docx-preview li { margin: .2em 0; }
+.docx-preview table { border-collapse: collapse; margin: .8em 0; width: 100%; }
+.docx-preview td, .docx-preview th { border: 1px solid #d4d4d8; padding: .35em .6em; font-size: .93em; }
+.docx-preview th { background: #f4f4f5; font-weight: 700; }
+.docx-preview blockquote { border-right: 3px solid #a1a1aa; padding-right: .9em; color: #52525b; margin: .8em 0; }
+.docx-preview a { color: #2563eb; text-decoration: underline; }
+.docx-preview img { max-width: 100%; }
+.docx-preview hr { border: none; border-top: 1px solid #d4d4d8; margin: 1em 0; }
+
 .preview-in { animation: previewIn .28s cubic-bezier(.22,1,.36,1) both; }
 .fade-in { animation: fadeIn .25s ease both; }
 .slide-up { animation: slideUp .3s cubic-bezier(.22,1,.36,1) both; }

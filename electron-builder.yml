@@ -1,0 +1,86 @@
+# electron-builder configuration for ALG-FASTLOCK
+# Builds a Windows NSIS installer (and the standalone .exe) from the
+# single-file web app produced by `npm run build` (vite + vite-plugin-singlefile).
+
+appId: com.alg.fastlock
+productName: ALG-FASTLOCK
+copyright: Copyright © 2024 ALG. All rights reserved.
+
+directories:
+  output: release
+  buildResources: build
+
+# Only ship what the packaged app actually needs.
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+
+# The archive engine (libarchive WASM + its worker) is loaded by Node's
+# worker_threads, which must read real files — keep it out of the asar.
+asarUnpack:
+  - node_modules/libarchive.js/dist/**/*
+
+win:
+  target:
+    - nsis
+    - portable
+  icon: build/icon.ico
+  artifactName: ${productName}-Setup-${version}.${ext}
+
+# Standalone portable build (runs without installation — item "نسخة Portable").
+portable:
+  artifactName: ${productName}-Portable-${version}.${ext}
+
+# GitHub Releases provider for the MANUAL in-app update check
+# (electron-updater reads latest.yml from the release).
+publish:
+  provider: github
+  owner: waelsamir28
+  repo: fastlook
+
+# Register ALG-FASTLOCK as a viewer for common file types so it shows up in
+# Windows "Open with" and can be set as the default handler.
+fileAssociations:
+  - ext: "png,jpg,jpeg,webp,gif,bmp,ico,svg,avif,tif,tiff"
+    name: "ALG-FASTLOCK Image"
+    role: "Viewer"
+  - ext: "pdf"
+    name: "ALG-FASTLOCK PDF"
+    role: "Viewer"
+  - ext: "mp4,mov,webm,mkv,avi,wmv,m4v,flv"
+    name: "ALG-FASTLOCK Video"
+    role: "Viewer"
+  - ext: "mp3,wav,ogg,flac,m4a,aac,wma,opus"
+    name: "ALG-FASTLOCK Audio"
+    role: "Viewer"
+  - ext: "zip,7z,rar,tar,gz,bz2,tgz,xz,zst"
+    name: "ALG-FASTLOCK Archive"
+    role: "Viewer"
+  - ext: "txt,csv,log,md,markdown,rtf,json,xml,yml,yaml,toml,ini,cfg,env,sql"
+    name: "ALG-FASTLOCK Text"
+    role: "Viewer"
+  - ext: "docx,doc,xlsx,xls,pptx,ppt,odt,ods,odp"
+    name: "ALG-FASTLOCK Office"
+    role: "Viewer"
+  - ext: "cs,py,js,ts,tsx,jsx,java,c,cpp,h,go,rs,php,rb,sh,html,css,scss,kt,swift,lua,vb,dart,r,sql"
+    name: "ALG-FASTLOCK Code"
+    role: "Viewer"
+
+nsis:
+  # Assisted installer (not one-click) -> shows install-folder selection and per-user/machine mode.
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: ALG-FASTLOCK
+  menuCategory: true
+  license: build/license.txt
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  # In assisted mode electron-builder automatically uses:
+  #   build/installerHeader.bmp   (150x57  – page header)
+  #   build/installerSidebar.bmp  (164x314 – welcome / finish sidebar)
+  # Both are generated brand assets, so no custom NSIS script is required.
