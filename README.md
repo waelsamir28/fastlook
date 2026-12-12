@@ -16,10 +16,10 @@ recents, and file-type associations ("Open with ALG-FASTLOCK").
   - PDF (Chromium's built-in viewer with page navigation + Ctrl+F search, plus
     a fullscreen toggle)
   - Video / Audio (native playback)
-  - **Office**: DOCX (rendered to HTML), XLSX (sheet tabs + table), PPTX
-    (per-slide text) — parsed locally by mammoth / SheetJS / OOXML
+  - **Office**: DOCX (rendered to HTML, sanitized), XLSX (sheet tabs + table),
+    PPTX (per-slide text) — parsed locally by mammoth / read-excel-file / OOXML
   - **Archives** — ZIP, 7z, RAR (v4 & v5), TAR, GZ, BZ2, XZ, CAB, ISO, ZST,
-    TAR.ZST (libarchive WASM + fzstd — no external tools, fully offline)
+    TAR.ZST (libarchive WASM + Node's built-in zstd — no external tools, fully offline)
     - live search inside the archive
     - **CRC integrity check** on every entry
     - **export the contents list** to CSV
@@ -66,8 +66,9 @@ build/                   Electron-builder resources
 electron/
   ├─ main.cjs            Electron shell: real FS access, tray, IPC, associations
   ├─ preload.cjs         Secure bridge to the renderer
-  ├─ archives.cjs        Archive engine (libarchive WASM + fzstd) — unit-tested
-  ├─ office.cjs          DOCX/XLSX/PPTX parsers (mammoth / SheetJS / OOXML)
+  ├─ files.cjs           FS reads + fastlock:// streaming protocol (unit-tested path)
+  ├─ archives.cjs        Archive engine (libarchive WASM + Node zstd) — unit-tested
+  ├─ office.cjs          DOCX/XLSX/PPTX parsers (mammoth / read-excel-file / OOXML)
   └─ icon.ico            Tray icon
 tests/                   node:test suite + binary fixtures (zip/7z/rar/zst/office)
 electron-builder.yml     Packaging / installer / portable / publish configuration

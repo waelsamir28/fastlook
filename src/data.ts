@@ -58,7 +58,6 @@ export const TYPE_LABEL: Record<FileType, string> = {
 };
 
 const IMAGE = ["PNG", "JPG", "JPEG", "WEBP", "GIF", "BMP", "ICO", "SVG", "AVIF", "TIF", "TIFF"];
-const RASTER_IMG = ["PNG", "JPG", "JPEG", "WEBP", "GIF", "BMP", "ICO", "AVIF", "TIF", "TIFF"];
 const DESIGN = ["PSD", "AI", "RAW", "CR2", "CR3", "NEF", "ARW", "EPS", "XD", "SKETCH", "FIG"];
 const PDF = ["PDF"];
 const VIDEO = ["MP4", "MOV", "WEBM", "MKV", "AVI", "WMV", "M4V", "FLV"];
@@ -79,7 +78,8 @@ export function extOf(name: string): string {
 
 export function typeOfFile(nameOrExt: string): FileType {
   const ext = (nameOrExt.includes(".") ? extOf(nameOrExt) : nameOrExt.toUpperCase()).toUpperCase();
-  if (IMAGE.includes(ext) && RASTER_IMG.includes(ext)) return "image";
+  // SVG belongs here too: the protocol serves it with a sandboxed CSP.
+  if (IMAGE.includes(ext)) return "image";
   if (DESIGN.includes(ext)) return "design";
   if (PDF.includes(ext)) return "pdf";
   if (VIDEO.includes(ext)) return "video";

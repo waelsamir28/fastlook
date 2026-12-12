@@ -41,29 +41,32 @@ publish:
 
 # Register ALG-FASTLOCK as a viewer for common file types so it shows up in
 # Windows "Open with" and can be set as the default handler.
+# NOTE: ext must be arrays — electron-builder does NOT split comma-separated
+# strings, so a string here would register one bogus ".png,jpg,..." extension.
 fileAssociations:
-  - ext: "png,jpg,jpeg,webp,gif,bmp,ico,svg,avif,tif,tiff"
+  - ext: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "svg", "avif", "tif", "tiff"]
     name: "ALG-FASTLOCK Image"
     role: "Viewer"
-  - ext: "pdf"
+  - ext: ["pdf"]
     name: "ALG-FASTLOCK PDF"
     role: "Viewer"
-  - ext: "mp4,mov,webm,mkv,avi,wmv,m4v,flv"
+  - ext: ["mp4", "mov", "webm", "mkv", "avi", "wmv", "m4v", "flv"]
     name: "ALG-FASTLOCK Video"
     role: "Viewer"
-  - ext: "mp3,wav,ogg,flac,m4a,aac,wma,opus"
+  - ext: ["mp3", "wav", "ogg", "flac", "m4a", "aac", "wma", "opus"]
     name: "ALG-FASTLOCK Audio"
     role: "Viewer"
-  - ext: "zip,7z,rar,tar,gz,bz2,tgz,xz,zst"
+  - ext: ["zip", "7z", "rar", "tar", "gz", "bz2", "tgz", "xz", "zst"]
     name: "ALG-FASTLOCK Archive"
     role: "Viewer"
-  - ext: "txt,csv,log,md,markdown,rtf,json,xml,yml,yaml,toml,ini,cfg,env,sql"
+  - ext: ["txt", "csv", "log", "md", "markdown", "rtf", "json", "xml", "yml", "yaml", "toml", "ini", "cfg", "env"]
     name: "ALG-FASTLOCK Text"
     role: "Viewer"
-  - ext: "docx,doc,xlsx,xls,pptx,ppt,odt,ods,odp"
+  - ext: ["docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp"]
     name: "ALG-FASTLOCK Office"
     role: "Viewer"
-  - ext: "cs,py,js,ts,tsx,jsx,java,c,cpp,h,go,rs,php,rb,sh,html,css,scss,kt,swift,lua,vb,dart,r,sql"
+  # sql lives only here (it used to be registered twice, Text + Code).
+  - ext: ["cs", "py", "js", "ts", "tsx", "jsx", "java", "c", "cpp", "h", "go", "rs", "php", "rb", "sh", "html", "css", "scss", "kt", "swift", "lua", "vb", "dart", "r", "sql"]
     name: "ALG-FASTLOCK Code"
     role: "Viewer"
 

@@ -4,6 +4,8 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, globalShortcut, 
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
+const { pathToFileURL } = require("node:url");
+const files = require("./files.cjs");
 const archives = require("./archives.cjs");
 const office = require("./office.cjs");
 
@@ -20,16 +22,19 @@ let mainWindow = null;
 let tray = null;
 /** @type {string | null} */
 let pendingOpenPath = null;
+let rendererReady = false;
 /** @type {string[]} */
 let recents = [];
 
 const RECENTS_FILE = path.join(app.getPath("userData"), "recents.json");
 const ICON = path.join(__dirname, "icon.ico");
+const INDEX = path.join(__dirname, "..", "dist", "index.html");
+const INDEX_URL = pathToFileURL(INDEX).href;
 
 function loadRecents() {
   try {
     recents = JSON.parse(fs.readFileSync(RECENTS_FILE, "utf-8"));
-    if (!Array.isArray(recents)) recents = [];
+    recents = Array.isArray(recents) ? recents.filter((p) => typeof p === "string" && p).slice(0, 20) : [];
   } catch {
     recents = [];
   }
@@ -42,73 +47,11 @@ function saveRecents() {
   }
 }
 
-function formatBytes(bytes) {
-  if (!bytes && bytes !== 0) return "—";
-  const u = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let n = bytes;
-  while (n >= 1024 && i < u.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
-}
-
-function extOf(name) {
-  const m = /\.([^.\\/]+)$/.exec(name);
-  return m ? m[1].toUpperCase() : "";
-}
-
-// ----------------------------------------------------------------------------
-// Custom protocol: serves a real local file by path, with the right MIME type.
-// Used by <img>, <video>, <audio> and the PDF viewer in the renderer.
-// ----------------------------------------------------------------------------
-const MIME = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
-  gif: "image/gif", bmp: "image/bmp", ico: "image/x-icon", svg: "image/svg+xml",
-  avif: "image/avif", tif: "image/tiff", tiff: "image/tiff",
-  pdf: "application/pdf",
-  mp4: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", avi: "video/x-msvideo",
-  mov: "video/quicktime", wmv: "video/x-ms-wmv", m4v: "video/mp4",
-  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", flac: "audio/flac",
-  m4a: "audio/mp4", aac: "audio/aac", wma: "audio/x-ms-wma",
-  txt: "text/plain; charset=utf-8", csv: "text/csv; charset=utf-8", md: "text/markdown; charset=utf-8",
-  json: "application/json; charset=utf-8", log: "text/plain; charset=utf-8",
-  xml: "text/xml; charset=utf-8", html: "text/html; charset=utf-8", css: "text/css; charset=utf-8",
-  js: "text/plain; charset=utf-8", ts: "text/plain; charset=utf-8", yml: "text/plain; charset=utf-8",
-  ini: "text/plain; charset=utf-8", sql: "text/plain; charset=utf-8",
-};
-function mimeFor(ext) {
-  return MIME[ext.toLowerCase()] || "application/octet-stream";
-}
-
-function handleFastlock(request, callback) {
-  try {
-    const url = new URL(request.url);
-    const p = decodeURIComponent(url.searchParams.get("path") || "");
-    if (!p || !path.isAbsolute(p) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) {
-      callback({ statusCode: 404, data: "Not found", mimeType: "text/plain" });
-      return;
-    }
-    const ext = extOf(p);
-    const mt = mimeFor(ext);
-    const buf = fs.readFileSync(p);
-    callback({
-      statusCode: 200,
-      data: buf,
-      mimeType: mt,
-      charset: mt.startsWith("text/") || mt === "application/json" ? "utf-8" : undefined,
-      headers: { "Access-Control-Allow-Origin": "*" },
-    });
-  } catch (e) {
-    callback({ statusCode: 500, data: "Error", mimeType: "text/plain" });
-  }
-}
-
 // ----------------------------------------------------------------------------
 // Window
 // ----------------------------------------------------------------------------
 function createWindow() {
+  rendererReady = false;
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 760,
@@ -122,20 +65,20 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       preload: path.join(__dirname, "preload.cjs"),
     },
   });
 
-  mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"));
-
-  mainWindow.once("ready-to-show", () => {
-    if (mainWindow) mainWindow.show();
-    if (pendingOpenPath) {
-      mainWindow.webContents.send("open-path", pendingOpenPath);
-      pendingOpenPath = null;
-    }
+  // The privileged bridge must never follow a link in a preview to another page.
+  const contents = mainWindow.webContents;
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (event) => event.preventDefault());
+  contents.on("did-start-navigation", (event) => {
+    if (event.isMainFrame && !event.isSameDocument) rendererReady = false;
   });
+  mainWindow.loadFile(INDEX);
+  mainWindow.once("ready-to-show", () => mainWindow?.show());
 
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -200,7 +143,7 @@ function toggleWindow() {
 function openFileDialog() {
   if (!mainWindow) return;
   dialog
-    .showOpenDialog(mainWindow, { properties: ["openFile", "multiSelections"] })
+    .showOpenDialog(mainWindow, { properties: ["openFile"] })
     .then((r) => {
       if (!r.canceled && r.filePaths.length) openExternalPath(r.filePaths[0]);
     });
@@ -216,23 +159,26 @@ function openFolderDialog() {
 
 function openExternalPath(p) {
   if (!p) return;
-  addRecent(p);
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
+  }
+  if (mainWindow && rendererReady) {
     mainWindow.webContents.send("open-path", p);
   } else {
     pendingOpenPath = p;
   }
 }
 
-function parseArgvFile(argv) {
-  // Skip the executable path and Electron/Chromium flags.
-  const candidates = argv.slice(1).filter((a) => !a.startsWith("-") && !a.startsWith("--"));
-  for (const a of candidates) {
+function parseArgvFile(argv, cwd = process.cwd()) {
+  // In development argv[1] is the application itself (usually ".").
+  for (const a of argv.slice(process.defaultApp ? 2 : 1)) {
+    if (!a || a.startsWith("-")) continue;
     try {
-      if (fs.existsSync(a) && (fs.statSync(a).isFile() || fs.statSync(a).isDirectory())) return a;
+      const p = path.resolve(cwd, a);
+      const st = fs.statSync(p);
+      if (st.isFile() || st.isDirectory()) return p;
     } catch {
       /* ignore */
     }
@@ -254,68 +200,50 @@ function addRecent(p) {
 // ----------------------------------------------------------------------------
 // IPC handlers
 // ----------------------------------------------------------------------------
-ipcMain.handle("dialog:openFile", () => {
-  const r = dialog.showOpenDialogSync({ properties: ["openFile", "multiSelections"] });
-  return r && r.length ? r[0] : null;
-});
-ipcMain.handle("dialog:openDirectory", () => {
-  const r = dialog.showOpenDialogSync({ properties: ["openDirectory"] });
-  return r && r.length ? r[0] : null;
+function isMainFrame(event) {
+  return mainWindow && event.sender === mainWindow.webContents &&
+    event.senderFrame === mainWindow.webContents.mainFrame && event.senderFrame.url === INDEX_URL;
+}
+
+function handle(channel, fn) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isMainFrame(event)) throw new Error("Invalid IPC sender");
+    return fn(event, ...args);
+  });
+}
+
+// ready-to-show can precede the React subscription, especially on cold starts.
+ipcMain.on("open-path:ready", (event) => {
+  if (!isMainFrame(event)) return;
+  rendererReady = true;
+  if (pendingOpenPath) {
+    event.sender.send("open-path", pendingOpenPath);
+    pendingOpenPath = null;
+  }
 });
 
-ipcMain.handle("fs:stat", (_e, p) => {
-  const st = fs.statSync(p);
-  return {
-    path: p,
-    name: path.basename(p),
-    ext: extOf(p),
-    isDir: st.isDirectory(),
-    sizeBytes: st.size,
-    modified: st.mtime.toISOString(),
-  };
+handle("dialog:openFile", async () => {
+  const r = await dialog.showOpenDialog(mainWindow, { properties: ["openFile"] });
+  return r.filePaths[0] || null;
+});
+handle("dialog:openDirectory", async () => {
+  const r = await dialog.showOpenDialog(mainWindow, { properties: ["openDirectory"] });
+  return r.filePaths[0] || null;
 });
 
-ipcMain.handle("fs:readText", (_e, p) => {
-  const buf = fs.readFileSync(p);
-  const MAX = 5 * 1024 * 1024;
-  let s = buf.subarray(0, MAX).toString("utf-8");
-  if (buf.length > MAX) s += `\n\n… (تم اقتطاع الملف — الحجم الكلي ${formatBytes(buf.length)})`;
-  return s;
-});
-
-ipcMain.handle("fs:readDir", (_e, p) => {
-  const entries = fs.readdirSync(p, { withFileTypes: true });
-  const out = entries
-    .map((e) => {
-      const cp = path.join(p, e.name);
-      let st;
-      try {
-        st = fs.statSync(cp);
-      } catch {
-        st = { size: 0, isDirectory: () => false, mtime: new Date(0) };
-      }
-      return {
-        path: cp,
-        name: e.name,
-        ext: extOf(e.name),
-        isDir: e.isDirectory(),
-        sizeBytes: st.size,
-        modified: st.mtime.toISOString(),
-      };
-    })
-    .sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name, "ar") : a.isDir ? -1 : 1));
-  return out;
-});
+handle("fs:stat", (_e, p) => files.stat(p));
+handle("fs:readText", (_e, p) => files.readText(p));
+handle("fs:readDir", (_e, p) => files.readDir(p));
 
 // ---------------------------------------------------------------------------
 // Archive engine (ZIP / 7z / RAR / TAR / GZ / BZ2 / XZ / CAB / ISO / ZST ...)
-// — see electron/archives.cjs (libarchive WASM + fzstd, fully offline).
+// — see electron/archives.cjs (libarchive WASM + Node's built-in zstd, fully offline).
 // ---------------------------------------------------------------------------
-ipcMain.handle("fs:archiveEntries", (_e, p) => archives.listArchiveEntries(p));
+handle("fs:archiveEntries", (_e, p) => archives.listArchiveEntries(p));
 
-ipcMain.handle("fs:extractArchiveEntry", (_e, p, entry) => archives.extractArchiveEntry(p, entry));
+handle("fs:extractArchiveEntry", (_e, p, entry) => archives.extractArchiveEntry(p, entry));
 
-ipcMain.handle("fs:extractArchiveEntries", async (_e, p, names) => {
+handle("fs:extractArchiveEntries", async (_e, p, names) => {
   const opts = { properties: ["openDirectory", "createDirectory"], title: "اختر مجلد الاستخراج" };
   const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
   if (r.canceled || !r.filePaths.length) return { canceled: true };
@@ -323,28 +251,28 @@ ipcMain.handle("fs:extractArchiveEntries", async (_e, p, names) => {
   return { ...res, dest: r.filePaths[0] };
 });
 
-ipcMain.handle("fs:checkArchiveIntegrity", (_e, p) => archives.checkArchiveIntegrity(p));
+handle("fs:checkArchiveIntegrity", (_e, p) => archives.checkArchiveIntegrity(p));
 
-ipcMain.handle("fs:saveText", async (_e, defaultName, content) => {
+handle("fs:saveText", async (_e, defaultName, content) => {
   const opts = {
     defaultPath: defaultName,
     filters: [{ name: "قائمة", extensions: ["csv", "txt"] }],
   };
   const r = mainWindow ? await dialog.showSaveDialog(mainWindow, opts) : await dialog.showSaveDialog(opts);
   if (r.canceled || !r.filePath) return null;
-  fs.writeFileSync(r.filePath, content, "utf-8");
+  await fs.promises.writeFile(r.filePath, content, "utf-8");
   return r.filePath;
 });
 
 // ---------------------------------------------------------------------------
-// Office preview (DOCX via mammoth, XLSX via SheetJS, PPTX via OOXML text).
+// Office preview (DOCX via mammoth, XLSX via read-excel-file, PPTX via OOXML text).
 // ---------------------------------------------------------------------------
-ipcMain.handle("office:parse", (_e, p) => office.parseOffice(p));
+handle("office:parse", (_e, p) => office.parseOffice(p));
 
 // ---------------------------------------------------------------------------
 // Native Windows toast notification.
 // ---------------------------------------------------------------------------
-ipcMain.handle("app:notify", (_e, title, body) => {
+handle("app:notify", (_e, title, body) => {
   try {
     if (Notification.isSupported()) new Notification({ title: String(title), body: String(body), icon: ICON }).show();
   } catch {
@@ -370,20 +298,22 @@ function regExec(args) {
     }
   });
 }
+// Portable launches run from a disposable unpack directory, not the original EXE.
+const launcher = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
 function contextCommand() {
   const exe = app.isPackaged
-    ? `"${process.execPath}"`
+    ? `"${launcher}"`
     : `"${process.execPath}" "${app.getAppPath()}"`;
   return `${exe} "%1"`;
 }
-ipcMain.handle("context:set", async (_e, enable) => {
+handle("context:set", async (_e, enable) => {
   if (process.platform !== "win32") return { ok: false, error: "هذه الميزة خاصة بنظام ويندوز" };
   const cmd = contextCommand();
   let ok = true;
   if (enable) {
     for (const key of CONTEXT_KEYS) {
       ok = (await regExec(["add", key, "/ve", "/d", "معاينة بـ ALG-FASTLOCK", "/f"])) && ok;
-      ok = (await regExec(["add", key, "/v", "Icon", "/d", process.execPath, "/f"])) && ok;
+      ok = (await regExec(["add", key, "/v", "Icon", "/d", launcher, "/f"])) && ok;
       ok = (await regExec(["add", `${key}\\command`, "/ve", "/d", cmd, "/f"])) && ok;
     }
   } else {
@@ -391,7 +321,7 @@ ipcMain.handle("context:set", async (_e, enable) => {
   }
   return { ok, enabled: !!enable };
 });
-ipcMain.handle("context:status", () => {
+handle("context:status", () => {
   if (process.platform !== "win32") return Promise.resolve(false);
   return regExec(["query", CONTEXT_KEYS[0]]);
 });
@@ -399,7 +329,7 @@ ipcMain.handle("context:status", () => {
 // Open Windows "Default apps" settings (the safe way to restore defaults —
 // Windows protects the UserChoice registry hash, so Settings is the only
 // legitimate reset path).
-ipcMain.handle("shell:defaultApps", async () => {
+handle("shell:defaultApps", async () => {
   try {
     await shell.openExternal("ms-settings:defaultapps");
     return true;
@@ -435,6 +365,11 @@ function verGt(a, b) {
 }
 async function runUpdateCheck() {
   if (!app.isPackaged) return { status: "dev" };
+  if (process.env.PORTABLE_EXECUTABLE_FILE) {
+    // NSIS updates install the application, which a portable user did not request.
+    await shell.openExternal("https://github.com/waelsamir28/fastlook/releases/latest");
+    return { status: "portable" };
+  }
   const u = getUpdater();
   if (!u) return { status: "error", message: "updater unavailable" };
   try {
@@ -453,7 +388,6 @@ async function runUpdateCheck() {
       detail: `الإصدار الحالي: ${app.getVersion()}\nسيتم التنزيل الآن، ويمكنك إعادة التشغيل لاحقاً لتطبيقه.`,
     });
     if (ask.response !== 0) return { status: "later", version: info.version };
-    u.autoDownload = true;
     await u.downloadUpdate();
     const done = await dialog.showMessageBox({
       type: "question",
@@ -473,12 +407,12 @@ async function runUpdateCheck() {
     return { status: "error", message: String((e && e.message) || e) };
   }
 }
-ipcMain.handle("updates:check", () => runUpdateCheck());
+handle("updates:check", () => runUpdateCheck());
 
-ipcMain.handle("shell:open", (_e, p) => shell.openPath(p));
-ipcMain.handle("shell:showItem", (_e, p) => shell.showItemInFolder(p));
+handle("shell:open", (_e, p) => shell.openPath(p));
+handle("shell:showItem", (_e, p) => shell.showItemInFolder(p));
 
-ipcMain.handle("fs:specialDirs", () => {
+handle("fs:specialDirs", () => {
   const map = {
     desktop: "سطح المكتب",
     documents: "المستندات",
@@ -497,19 +431,16 @@ ipcMain.handle("fs:specialDirs", () => {
     }
   }
   // "This PC" — root of the system drive.
-  try {
-    out.unshift({ name: "هذا الكمبيوتر", path: process.env.SystemDrive || "C:\\" });
-  } catch {
-    /* ignore */
-  }
+  const root = process.platform === "win32" ? path.win32.parse(`${process.env.SystemDrive || "C:"}\\`).root : "/";
+  out.unshift({ name: "هذا الكمبيوتر", path: root });
   return out;
 });
 
-ipcMain.handle("recent:add", (_e, p) => {
+handle("recent:add", (_e, p) => {
   addRecent(p);
   return true;
 });
-ipcMain.handle("recent:list", () => recents.slice());
+handle("recent:list", () => recents.slice());
 
 // ----------------------------------------------------------------------------
 // Lifecycle
@@ -518,8 +449,8 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on("second-instance", (_e, argv) => {
-    const p = parseArgvFile(argv);
+  app.on("second-instance", (_e, argv, cwd) => {
+    const p = parseArgvFile(argv, cwd);
     if (p) openExternalPath(p);
     else if (mainWindow) {
       mainWindow.show();
@@ -528,7 +459,8 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
-    protocol.registerBufferProtocol("fastlock", handleFastlock);
+    protocol.handle("fastlock", files.handleFastlock);
+    pendingOpenPath ??= parseArgvFile(process.argv);
     loadRecents();
     createWindow();
     setupTray();
@@ -538,10 +470,6 @@ if (!gotLock) {
     } catch {
       /* shortcut already taken — ignore */
     }
-
-    // File passed on the command line at launch (e.g. via "Open with").
-    const p = parseArgvFile(process.argv);
-    if (p) pendingOpenPath = p;
 
     // macOS open-file event (for completeness).
     app.on("open-file", (e, filePath) => {
@@ -553,6 +481,8 @@ if (!gotLock) {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
   });
+
+  app.on("will-quit", () => archives.clearPreviews());
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();

@@ -3,12 +3,13 @@
 // Secure bridge between the renderer (React) and the Electron main process.
 // The renderer only ever calls these high-level methods — it never touches
 // Node.js / Electron internals directly.
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 const api = {
   // Filesystem / dialogs
   openFile: () => ipcRenderer.invoke("dialog:openFile"),
   openDirectory: () => ipcRenderer.invoke("dialog:openDirectory"),
+  pathForFile: (file) => webUtils.getPathForFile(file),
   stat: (p) => ipcRenderer.invoke("fs:stat", p),
   readText: (p) => ipcRenderer.invoke("fs:readText", p),
   readDir: (p) => ipcRenderer.invoke("fs:readDir", p),
@@ -46,7 +47,10 @@ const api = {
   // Called by the main process when the app is asked to open a real file
   // (double-click association, command line, tray menu, second instance).
   onOpenPath: (cb) => {
-    ipcRenderer.on("open-path", (_event, p) => cb(p));
+    const listener = (_event, p) => cb(p);
+    ipcRenderer.on("open-path", listener);
+    ipcRenderer.send("open-path:ready");
+    return () => ipcRenderer.removeListener("open-path", listener);
   },
 };
 

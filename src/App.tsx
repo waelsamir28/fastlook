@@ -12,6 +12,7 @@ import {
   fastlockUrl, formatBytes, formatDate, typeOfFile, TYPE_LABEL,
   type FileInfo, type VFile, type FileType, type OfficeData,
 } from "./data";
+import { crumbsOf, parentOf } from "./navigation";
 
 declare global {
   interface Window {
@@ -30,6 +31,7 @@ declare global {
       openDefault: (p: string) => Promise<void>;
       showInFolder: (p: string) => Promise<void>;
       openDefaultApps: () => Promise<boolean>;
+      pathForFile: (file: File) => string;
       specialDirs: () => Promise<{ name: string; path: string }[]>;
       addRecent: (p: string) => Promise<boolean>;
       listRecents: () => Promise<string[]>;
@@ -39,7 +41,7 @@ declare global {
         status: () => Promise<boolean>;
       };
       checkUpdates: () => Promise<{ status: string; version?: string; message?: string }>;
-      onOpenPath: (cb: (p: string) => void) => void;
+      onOpenPath: (cb: (p: string) => void) => () => void;
     };
   }
 }
@@ -49,21 +51,39 @@ type BackTarget = { kind: "home" } | { kind: "folder"; path: string } | { kind: 
 type Pin = { path: string; name: string; ext: string; type: FileType };
 type SortKey = "name" | "size" | "date";
 
-function parentOf(p: string): string {
-  const segs = p.split(/[\\/]+/).filter(Boolean);
-  if (segs.length <= 1) return "";
-  const up = segs.slice(0, -1);
-  return up[0].endsWith(":") ? up[0] + "\\" + up.slice(1).join("\\") : up.join("\\");
+function toTarget(view: View, folderPath: string | null, current: VFile | null): BackTarget {
+  if (view === "folder" && folderPath) return { kind: "folder", path: folderPath };
+  if (view === "preview" && current) return { kind: "file", path: current.id };
+  return { kind: "home" };
 }
 
-function crumbsOf(p: string): { name: string; path: string }[] {
-  const segs = p.split(/[\\/]+/).filter(Boolean);
-  return segs.map((s, i) => {
-    let path: string;
-    if (i === 0) path = s.endsWith(":") ? s + "\\" : s;
-    else path = crumbsOf(p)[i - 1].path.replace(/\\$/, "") + "\\" + s;
-    return { name: s, path };
-  });
+/** Running outside Electron (plain browser) — the bridge methods stay inert. */
+function browserBridge(): Window["fastlock"] {
+  const unavailable = () => Promise.reject(new Error("شغّل التطبيق من ملف EXE لاستخدام هذه الميزة"));
+  return {
+    openFile: async () => null,
+    openDirectory: async () => null,
+    pathForFile: () => "",
+    stat: unavailable as Window["fastlock"]["stat"],
+    readText: unavailable as Window["fastlock"]["readText"],
+    readDir: unavailable as Window["fastlock"]["readDir"],
+    saveText: async () => null,
+    archiveEntries: async () => [],
+    extractArchiveEntry: unavailable as Window["fastlock"]["extractArchiveEntry"],
+    extractArchiveEntries: async () => ({ canceled: true, done: 0, failed: [] }),
+    checkArchiveIntegrity: async () => ({ total: 0, ok: 0, failed: [], skipped: 0 }),
+    parseOffice: async () => null,
+    openDefault: async () => {},
+    showInFolder: async () => {},
+    openDefaultApps: async () => false,
+    specialDirs: async () => [],
+    addRecent: async () => false,
+    listRecents: async () => [],
+    notify: async () => false,
+    contextMenu: { set: async () => ({ ok: false, error: "غير متاح خارج التطبيق" }), status: async () => false },
+    checkUpdates: async () => ({ status: "dev" }),
+    onOpenPath: () => () => {},
+  };
 }
 
 const FILTERS: { id: string; label: string; types: FileType[] }[] = [
@@ -78,7 +98,7 @@ const FILTERS: { id: string; label: string; types: FileType[] }[] = [
 ];
 
 export default function App() {
-  const fl = window.fastlock;
+  const fl: Window["fastlock"] = window.fastlock ?? browserBridge();
   const [view, setView] = useState<View>("home");
   const [current, setCurrent] = useState<VFile | null>(null);
   const [folderPath, setFolderPath] = useState<string | null>(null);
@@ -103,8 +123,9 @@ export default function App() {
   const [pins, setPins] = useState<Pin[]>(() => {
     try { return JSON.parse(localStorage.getItem("fastlock.pins") || "[]"); } catch { return []; }
   });
-  // item 17: session restore + navigation back stack
-  const [backTarget, setBackTarget] = useState<BackTarget>(null);
+  // item 17: session restore + navigation back stack (a real stack — a single
+  // "previous target" gets overwritten on every back and ping-pongs forever)
+  const historyRef = useRef<BackTarget[]>([]);
   const [ctxOn, setCtxOn] = useState(false);
   const restoredRef = useRef(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -122,9 +143,13 @@ export default function App() {
   }, []);
 
   const openPath = useCallback(
-    async (p: string, opts?: { recent?: boolean }) => {
+    async (p: string, opts?: { recent?: boolean; back?: boolean }) => {
       if (!p) return;
       const prev = { view, folderPath, current };
+      if (!opts?.back) {
+        historyRef.current.push(toTarget(prev.view, prev.folderPath, prev.current));
+        if (historyRef.current.length > 50) historyRef.current.shift();
+      }
       setLoading(true);
       try {
         const info = await fl.stat(p);
@@ -137,12 +162,6 @@ export default function App() {
           setQuery("");
           setFilter("all");
           setActiveIdx(-1);
-          setBackTarget(
-            prev.view === "home" ? { kind: "home" }
-            : prev.view === "folder" && prev.folderPath ? { kind: "folder", path: prev.folderPath }
-            : prev.view === "preview" && prev.current ? { kind: "file", path: prev.current.id }
-            : { kind: "home" }
-          );
         } else {
           const type: FileType = typeOfFile(info.ext);
           const v: VFile = {
@@ -165,11 +184,6 @@ export default function App() {
           setCurrent(v);
           setFolderPath(null);
           setView("preview");
-          setBackTarget(
-            prev.view === "folder" && prev.folderPath ? { kind: "folder", path: prev.folderPath }
-            : prev.view === "preview" && prev.current ? { kind: "file", path: prev.current.id }
-            : { kind: "home" }
-          );
           try { localStorage.setItem("fastlock.lastFile", p); } catch { /* ignore */ }
           if (info.sizeBytes > 200 * 1024 * 1024) {
             fl.notify("تم فتح ملف كبير", `${info.name} — ${formatBytes(info.sizeBytes)}`);
@@ -188,16 +202,30 @@ export default function App() {
     [showToast, refreshRecents, view, folderPath, current]
   );
 
+  // Keep the latest openPath reachable from long-lived listeners without
+  // re-subscribing whenever view/current/folder change.
+  const openPathRef = useRef(openPath);
+  openPathRef.current = openPath;
+
+  const goHome = useCallback(() => {
+    setView("home");
+    setFolderPath(null);
+    setCurrent(null);
+    setQuery("");
+    setFilter("all");
+    setActiveIdx(-1);
+    historyRef.current = [];
+  }, []);
+
   const goBack = useCallback(() => {
     if (view === "home") return;
-    if (!backTarget || backTarget.kind === "home") {
-      setView("home");
-      setFolderPath(null);
-      setCurrent(null);
+    const prev = historyRef.current.pop();
+    if (!prev || prev.kind === "home") {
+      goHome();
     } else {
-      openPath(backTarget.path, { recent: false });
+      void openPath(prev.path, { recent: false, back: true });
     }
-  }, [view, backTarget, openPath]);
+  }, [view, goHome, openPath]);
 
   // item 17 — restore the last previewed file shortly after startup
   useEffect(() => {
@@ -209,20 +237,22 @@ export default function App() {
         if (!last) return;
         const info = await fl.stat(last);
         if (info && !info.isDir) {
-          await openPath(last, { recent: false });
+          await openPathRef.current(last, { recent: false, back: true });
           showToast("تم استئناف آخر ملف معاينة");
         }
       } catch { /* file gone — ignore */ }
     }, 900);
     return () => clearTimeout(t);
-  }, [openPath, showToast]);
+  }, [fl, showToast]);
 
   useEffect(() => {
     fl.specialDirs().then(setSpecials).catch(() => {});
     refreshRecents();
-    fl.onOpenPath((p) => openPath(p));
     fl.contextMenu.status().then(setCtxOn).catch(() => {});
-  }, [openPath, refreshRecents]);
+  }, [fl, refreshRecents]);
+
+  // Subscribe exactly once; the preload returns an unsubscribe function.
+  useEffect(() => fl.onOpenPath((p) => { void openPathRef.current(p); }), []);
 
   const openFileDialog = async () => {
     const p = await fl.openFile();
@@ -239,9 +269,7 @@ export default function App() {
     try {
       setLoading(true);
       const tmp = await fl.extractArchiveEntry(current.id, entryName);
-      const archivePath = current.id;
       await openPath(tmp, { recent: false });
-      setBackTarget({ kind: "file", path: archivePath });
     } catch (e: any) {
       showToast("تعذّر فتح العنصر: " + (e?.message || e));
     } finally {
@@ -310,8 +338,12 @@ export default function App() {
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDrag(false);
-    const f = (e.dataTransfer.files as any)?.[0];
-    if (f && f.path) openPath(f.path);
+    const f = e.dataTransfer.files?.[0];
+    if (!f) return;
+    // File.path was removed from Chromium — the bridge uses webUtils instead.
+    let p = "";
+    try { p = fl.pathForFile(f); } catch { /* ignore */ }
+    if (p) void openPath(p);
   };
 
   // item 15 — filter + search + sort pipeline (folders always stay visible)
@@ -371,6 +403,16 @@ export default function App() {
     else showToast("تعذّر الفحص — تحقق من الاتصال بالإنترنت");
   };
 
+  // The top search box drives the folder list in folder view and the recents
+  // list at home — the placeholder promises both.
+  const recentsQuery = view === "home" ? query.trim().toLowerCase() : "";
+  const shownRecents = recentsQuery
+    ? recents.filter((p) => {
+        const base = p.split(/[\\/]/).pop() || p;
+        return base.toLowerCase().includes(recentsQuery) || p.toLowerCase().includes(recentsQuery);
+      })
+    : recents;
+
   const renderViewer = () => {
     if (!current) return null;
     switch (current.type) {
@@ -394,7 +436,7 @@ export default function App() {
     >
       {/* Top bar */}
       <div className="flex items-center gap-3 px-4 py-2.5 bg-zinc-900/80 border-b border-white/10 backdrop-blur-xl shrink-0">
-        <button onClick={() => setView("home")} className="flex items-center gap-2 group">
+        <button onClick={goHome} className="flex items-center gap-2 group">
           <span className="w-9 h-9 rounded-xl bg-violet-600 flex items-center justify-center shadow-lg shadow-violet-600/40 group-hover:scale-105 transition"><Zap className="w-5 h-5 text-white" /></span>
           <div className="text-left leading-tight">
             <p className="font-black text-sm text-white">ALG-FASTLOCK</p>
@@ -459,8 +501,8 @@ export default function App() {
           )}
 
           <p className="px-2 pt-4 pb-1.5 text-zinc-400 font-bold text-[10px]">الملفات الأخيرة</p>
-          {recents.length === 0 && <p className="px-2 text-zinc-600 text-xs">لا توجد ملفات بعد</p>}
-          {recents.map((p) => {
+          {shownRecents.length === 0 && <p className="px-2 text-zinc-600 text-xs">{recents.length ? "لا نتائج مطابقة" : "لا توجد ملفات بعد"}</p>}
+          {shownRecents.map((p) => {
             const base = p.split(/[\\/]/).pop() || p;
             return (
               <button key={p} onClick={() => openPath(p)} className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/10 text-right transition">
@@ -503,7 +545,8 @@ export default function App() {
         <main className="flex-1 min-w-0 flex">
           {view === "preview" && current && (
             <>
-              <div className="flex-1 min-w-0">{renderViewer()}</div>
+              {/* key by file id so viewer state never leaks between files of the same type */}
+              <div key={current.id} className="flex-1 min-w-0">{renderViewer()}</div>
               <div className="w-80 shrink-0 border-r border-white/10 bg-zinc-900/60 p-4 overflow-auto">
                 <FileGlyph type={current.type} ext={current.ext} size="lg" />
                 <p className="text-white font-bold break-all mt-3 text-sm" dir="ltr">{current.name}</p>
@@ -536,7 +579,7 @@ export default function App() {
           {view === "folder" && folderPath && (
             <div className="flex-1 min-w-0 flex flex-col">
               <div className="flex items-center gap-1 px-4 py-2 bg-white/5 border-b border-white/10 text-sm overflow-x-auto whitespace-nowrap shrink-0">
-                <button onClick={() => setView("home")} className="text-zinc-400 hover:text-white"><Home className="w-4 h-4 inline" /></button>
+                <button onClick={goHome} className="text-zinc-400 hover:text-white"><Home className="w-4 h-4 inline" /></button>
                 {crumbsOf(folderPath).map((c, i) => (
                   <span key={c.path} className="flex items-center gap-1">
                     <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
@@ -574,12 +617,12 @@ export default function App() {
                 ) : folderMode === "grid" ? (
                   <div className="h-full overflow-auto p-4">
                     <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-2">
-                      {filtered.map((c) => {
+                      {filtered.map((c, i) => {
                         const t: FileType = c.isDir ? "folder" : typeOfFile(c.ext);
                         const isImg = t === "image";
                         return (
-                          <button key={c.path} data-idx={activeIdx} onClick={() => openPath(c.path)}
-                            className="flex flex-col items-center gap-2 p-3 rounded-xl border border-transparent hover:bg-white/5 hover:border-white/10 transition text-center"
+                          <button key={c.path} data-idx={i} onClick={() => openPath(c.path)}
+                            className={`flex flex-col items-center gap-2 p-3 rounded-xl border transition text-center ${i === activeIdx ? "bg-violet-600/30 border-violet-400/40" : "border-transparent hover:bg-white/5 hover:border-white/10"}`}
                             style={{ contentVisibility: "auto", containIntrinsicSize: "110px" }}>
                             {isImg ? (
                               <div className="w-full h-16 rounded-lg overflow-hidden bg-sky-500/20 flex items-center justify-center">
@@ -652,9 +695,11 @@ export default function App() {
               <p className="text-zinc-400 font-bold text-xs mt-6 mb-3">الملفات الأخيرة</p>
               {recents.length === 0 ? (
                 <p className="text-zinc-600 text-sm">لا توجد ملفات بعد — افتح ملفاً لبدء المعاينة.</p>
+              ) : shownRecents.length === 0 ? (
+                <p className="text-zinc-600 text-sm">لا توجد نتائج مطابقة لبحثك.</p>
               ) : (
                 <div className="space-y-1">
-                  {recents.map((p) => {
+                  {shownRecents.map((p) => {
                     const base = p.split(/[\\/]/).pop() || p;
                     return (
                       <button key={p} onClick={() => openPath(p)} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/5 text-right transition">
