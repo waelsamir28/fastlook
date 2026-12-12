@@ -15,9 +15,12 @@ recents, and file-type associations ("Open with ALG-FASTLOCK").
   - Images (PNG/JPG/WEBP/GIF/BMP/ICO/SVG/AVIF/TIFF) with zoom controls
   - PDF (Chromium's built-in viewer)
   - Video / Audio (native playback)
-  - Archives — lists ZIP contents
+  - Archives — ZIP, 7z, RAR (v4 & v5), TAR, GZ, BZ2, XZ, CAB, ISO listings
+    (libarchive compiled to WebAssembly — no external tools required)
   - Code / Text (syntax-highlighted)
   - Folders — navigate the real filesystem
+- **Fully offline** — fonts (Cairo + JetBrains Mono), archive engine and all
+  assets are bundled locally; the app makes zero network requests.
 - **Windows integration**
   - Appears in the **taskbar** and **system tray** (real notification-area icon)
   - **Jump List** with recent documents

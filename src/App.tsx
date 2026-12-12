@@ -105,7 +105,7 @@ export default function App() {
             v.src = fastlockUrl(p);
           }
           if (type === "code" || type === "text") v.text = await fl.readText(p);
-          if (type === "archive" && info.ext === "ZIP") v.archiveEntries = await fl.archiveEntries(p);
+          if (type === "archive") v.archiveEntries = await fl.archiveEntries(p);
           setCurrent(v);
           setFolderPath(null);
           setView("preview");

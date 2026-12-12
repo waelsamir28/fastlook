@@ -151,7 +151,7 @@ export function ArchiveViewer({ file }: { file: VFile }) {
       <div className="h-full flex flex-col items-center justify-center bg-[#1c1c26] p-8 text-center">
         <div className="w-20 h-20 rounded-2xl bg-yellow-500/20 border border-yellow-400/30 flex items-center justify-center"><Archive className="w-10 h-10 text-yellow-400" /></div>
         <p className="text-white font-bold mt-5" dir="ltr">{file.name}</p>
-        <p className="text-zinc-400 text-sm mt-2 max-w-sm">هذا النوع من الأرشيف لا يدعم المعاينة المدمجة. استخدم «فتح بالبرنامج الافتراضي» لاستخراجه.</p>
+        <p className="text-zinc-400 text-sm mt-2 max-w-sm">تعذّرت قراءة محتويات هذا الأرشيف (قد يكون تالفاً أو مشفراً). استخدم «فتح بالبرنامج الافتراضي» لاستخراجه.</p>
       </div>
     );
   }

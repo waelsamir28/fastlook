@@ -16,6 +16,11 @@ files:
   - electron/**/*
   - package.json
 
+# The archive engine (libarchive WASM + its worker) is loaded by Node's
+# worker_threads, which must read real files — keep it out of the asar.
+asarUnpack:
+  - node_modules/libarchive.js/dist/**/*
+
 win:
   target:
     - nsis

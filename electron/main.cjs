@@ -3,7 +3,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, globalShortcut, protocol } = require("electron");
 const fs = require("fs");
 const path = require("path");
-const JSZip = require("jszip");
 
 // Allow the renderer to load local files through a privileged custom scheme.
 protocol.registerSchemesAsPrivileged([
@@ -304,17 +303,57 @@ ipcMain.handle("fs:readDir", (_e, p) => {
   return out;
 });
 
+// ---------------------------------------------------------------------------
+// Archive listing (ZIP / 7z / RAR v4+v5 / TAR / GZ / BZ2 / XZ / CAB / ISO ...)
+// libarchive compiled to WebAssembly — runs offline, no external binaries.
+// ---------------------------------------------------------------------------
+let archiveLibPromise = null;
+function getArchiveLib() {
+  if (!archiveLibPromise) {
+    archiveLibPromise = (async () => {
+      const { Archive } = await import("libarchive.js/dist/libarchive-node.mjs");
+      // The library's default worker path is built from URL.pathname, which
+      // breaks on Windows drive letters ("/C:/...") and on paths containing
+      // spaces (percent-encoded). Re-point it at a real absolute path while
+      // reusing the library's own worker-thread client adapter.
+      try {
+        const { Worker } = require("worker_threads");
+        const pkgDir = path.dirname(require.resolve("libarchive.js/package.json"));
+        let distDir = path.join(pkgDir, "dist");
+        // When packaged, run the worker from the unpacked asar area.
+        const unpackedFlag = `${path.sep}app.asar${path.sep}`;
+        if (distDir.includes(unpackedFlag)) {
+          distDir = distDir.replace(unpackedFlag, `${path.sep}app.asar.unpacked${path.sep}`);
+        }
+        const opts = Archive._options;
+        if (opts && typeof opts.createClient === "function") {
+          Archive.init({
+            getWorker: () => new Worker(path.join(distDir, "worker-bundle-node.mjs")),
+            createClient: opts.createClient,
+          });
+        }
+      } catch {
+        /* fall back to the library's default worker resolution */
+      }
+      return Archive;
+    })();
+  }
+  return archiveLibPromise;
+}
+
 ipcMain.handle("fs:archiveEntries", async (_e, p) => {
-  const ext = extOf(p);
-  if (ext !== "ZIP") return [];
   try {
-    const zip = await JSZip.loadAsync(fs.readFileSync(p));
-    return Object.keys(zip.files).map((n) => ({
-      name: n,
-      size: zip.files[n].dir ? 0 : zip.files[n]._data ? zip.files[n]._data.uncompressedSize || 0 : 0,
-    }));
+    const Archive = await getArchiveLib();
+    const buf = await fs.promises.readFile(p);
+    const archive = await Archive.open(new File([buf], path.basename(p)));
+    try {
+      const entries = await archive.getFilesArray();
+      return entries.map((e) => ({ name: e.path + e.file.name, size: e.file.size || 0 }));
+    } finally {
+      await archive.close();
+    }
   } catch {
-    return [];
+    return []; // corrupt / encrypted / unreadable -> renderer shows fallback
   }
 });
 

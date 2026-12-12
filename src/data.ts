@@ -56,7 +56,7 @@ const DESIGN = ["PSD", "AI", "RAW", "CR2", "CR3", "NEF", "ARW", "EPS", "XD", "SK
 const PDF = ["PDF"];
 const VIDEO = ["MP4", "MOV", "WEBM", "MKV", "AVI", "WMV", "M4V", "FLV"];
 const AUDIO = ["MP3", "WAV", "OGG", "FLAC", "M4A", "AAC", "WMA", "OPUS"];
-const ARCHIVE = ["ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "TGZ", "XZ"];
+const ARCHIVE = ["ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "TGZ", "XZ", "CAB", "ISO", "LZMA", "Z"];
 const OFFICE = ["DOCX", "DOC", "XLSX", "XLS", "PPTX", "PPT", "ODT", "ODS", "ODP"];
 const CODE = [
   "CS", "PY", "JS", "TS", "TSX", "JSX", "JAVA", "C", "CPP", "H", "HPP", "GO", "RS", "PHP", "RB",
