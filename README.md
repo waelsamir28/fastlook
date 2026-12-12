@@ -29,7 +29,7 @@ recents, and file-type associations ("Open with ALG-FASTLOCK").
   - Folders — grid view with image thumbnails or a **virtualized list** that
     stays smooth with thousands of files
 
-## v1.3.0 highlights
+## v1.4.0 highlights
 
 - **Floating preview window** — a separate frameless, always-on-top window:
   open a file (or press the global **Ctrl+Alt+Space** quick-preview hotkey) and
