@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Zap, Search, Folder, HardDrive, Clock3, ExternalLink, FolderOpen, Home, ChevronRight,
+  Search, Folder, HardDrive, Clock3, ExternalLink, FolderOpen, Home, ChevronRight,
   Upload, ArrowUp, FileWarning, Star, Copy, ArrowRight, List, LayoutGrid, ArrowDownUp,
   Settings, X, Eye, PictureInPicture2,
 } from "lucide-react";
@@ -560,7 +560,7 @@ export default function App() {
       {!focusMode && (
         <div className="flex items-center gap-3 px-4 py-2.5 bg-zinc-900/80 border-b border-white/10 backdrop-blur-xl shrink-0">
           <button onClick={goHome} className="flex items-center gap-2 group">
-            <span className="w-9 h-9 rounded-xl bg-violet-600 flex items-center justify-center shadow-lg shadow-violet-600/40 group-hover:scale-105 transition"><Zap className="w-5 h-5 text-white" /></span>
+            <img src="logo.png" alt="ALG-FASTLOCK" className="w-9 h-9 rounded-xl shadow-lg shadow-violet-600/40 group-hover:scale-105 transition" />
             <div className="text-start leading-tight">
               <p className="font-black text-sm text-white">ALG-FASTLOCK</p>
               <p className="text-[10px] text-zinc-400">{t("app.tagline")}</p>
@@ -805,7 +805,7 @@ export default function App() {
                 <div className="flex-1 min-w-0 overflow-auto p-6">
                   {/* Drop zone */}
                   <div className={`rounded-3xl border-2 border-dashed transition ${drag ? "border-violet-400 bg-violet-500/10" : "border-white/15 bg-white/[.03]"} p-10 text-center`}>
-                    <div className="w-16 h-16 mx-auto rounded-2xl bg-violet-600/20 border border-violet-400/30 flex items-center justify-center"><Upload className="w-8 h-8 text-violet-300" /></div>
+                    <div className="w-20 h-20 mx-auto rounded-2xl bg-violet-600/20 border border-violet-400/30 flex items-center justify-center overflow-hidden"><img src="logo.png" alt="" className="w-16 h-16 object-contain drop-shadow-lg" /></div>
                     <p className="text-white font-bold text-lg mt-4">{t("home.drop")}</p>
                     <p className="text-zinc-400 text-sm mt-1">{t("home.dropSub")}</p>
                     <div className="flex justify-center gap-3 mt-5">

@@ -440,9 +440,7 @@ export default function SettingsPage({ onClose, toast }: { onClose: () => void; 
           {section === "about" && (
             <div className="rounded-2xl bg-zinc-900/50 border border-white/10 p-5">
               <div className="flex items-center gap-3 mb-4">
-                <span className="w-12 h-12 rounded-2xl bg-violet-600 flex items-center justify-center shadow-lg shadow-violet-600/40">
-                  <SettingsIcon className="w-6 h-6 text-white" />
-                </span>
+                <img src="logo.png" alt="" className="w-12 h-12 rounded-2xl shadow-lg shadow-violet-600/40" />
                 <div>
                   <p className="font-black text-white">ALG-FASTLOCK</p>
                   <p className="text-xs text-zinc-400">{t("app.tagline")} — v{meta.version}</p>

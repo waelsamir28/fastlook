@@ -197,6 +197,8 @@ function findChromium() {
   try {
     await page.goto("file://" + INDEX);
     await expectVisible("text=ALG-FASTLOCK", "app shell");
+    // the brand logo (public/logo.png) renders in the top bar
+    await expectVisible('img[src="logo.png"]', "brand logo");
 
     // 1. open a folder from the home quick-access tiles
     await page.locator('main button:has-text("Demo")').first().click();

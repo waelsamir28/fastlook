@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   X, Pin, PinOff, Copy, ExternalLink, ChevronLeft, ChevronRight,
-  ZoomIn, ZoomOut, Image as ImageIcon, FolderOpen, Upload,
+  ZoomIn, ZoomOut, Image as ImageIcon, Upload,
 } from "lucide-react";
 import { toPng } from "html-to-image";
 import {
@@ -221,9 +221,7 @@ export default function Floating() {
     >
       {/* header — drag region */}
       <div className="fl-head shrink-0 flex items-center gap-2 px-3 h-11 border-b border-white/10">
-        <span className="w-6 h-6 rounded-lg bg-violet-600 flex items-center justify-center shrink-0">
-          <FolderOpen className="w-3.5 h-3.5 text-white" />
-        </span>
+        <img src="logo.png" alt="" className="w-6 h-6 rounded-lg shrink-0" />
         <p className="flex-1 min-w-0 truncate text-[12.5px] font-bold text-zinc-200" dir="ltr" title={file?.name}>
           {file?.name || t("fl.enterPath")}
         </p>
