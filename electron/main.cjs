@@ -311,20 +311,27 @@ let archiveLibPromise = null;
 function getArchiveLib() {
   if (!archiveLibPromise) {
     archiveLibPromise = (async () => {
-      const { Archive } = await import("libarchive.js/dist/libarchive-node.mjs");
+      const { pathToFileURL } = require("url");
+      // Load the ESM entry from a REAL file: inside the packaged app the
+      // package normally lives in app.asar, but worker_threads + WASM must
+      // load from the unpacked area (electron-builder asarUnpack keeps it
+      // there). In dev the app path is the plain project root.
+      let entry = path.join(
+        app.getAppPath().replace(/app\.asar([\\/])/, "app.asar.unpacked$1"),
+        "node_modules",
+        "libarchive.js",
+        "dist",
+        "libarchive-node.mjs"
+      );
+      if (!fs.existsSync(entry)) entry = require.resolve("libarchive.js/dist/libarchive-node.mjs");
+      const { Archive } = await import(pathToFileURL(entry).href);
       // The library's default worker path is built from URL.pathname, which
       // breaks on Windows drive letters ("/C:/...") and on paths containing
       // spaces (percent-encoded). Re-point it at a real absolute path while
       // reusing the library's own worker-thread client adapter.
       try {
         const { Worker } = require("worker_threads");
-        const pkgDir = path.dirname(require.resolve("libarchive.js/package.json"));
-        let distDir = path.join(pkgDir, "dist");
-        // When packaged, run the worker from the unpacked asar area.
-        const unpackedFlag = `${path.sep}app.asar${path.sep}`;
-        if (distDir.includes(unpackedFlag)) {
-          distDir = distDir.replace(unpackedFlag, `${path.sep}app.asar.unpacked${path.sep}`);
-        }
+        const distDir = path.dirname(entry);
         const opts = Archive._options;
         if (opts && typeof opts.createClient === "function") {
           Archive.init({
